@@ -1,0 +1,2 @@
+[dev_servers]
+dev-server ansible_user=root

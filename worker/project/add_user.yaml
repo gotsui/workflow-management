@@ -1,0 +1,20 @@
+- name: dev-serverにユーザーを追加
+  hosts: dev_servers
+  vars:
+    ansible_ssh_private_key_file: /run/secrets/ansible_key
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
+  tasks:
+    - name: ユーザー作成とsudo権限付与
+      ansible.builtin.user:
+        name: "{{ username }}"
+        shell: /bin/bash
+        groups: sudo
+        append: true
+        create_home: true
+
+    - name: 公開鍵の登録（指定がある場合）
+      ansible.posix.authorized_key:
+        user: "{{ username }}"
+        state: present
+        key: "{{ user_pubkey }}"
+      when: user_pubkey is defined and user_pubkey != ""
