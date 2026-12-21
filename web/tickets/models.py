@@ -24,6 +24,12 @@ class Ticket(models.Model):
         null=True,
         blank=True,
     )
+    assignees = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name="assigned_tickets",
+        verbose_name="担当者",
+    )
     reporter = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

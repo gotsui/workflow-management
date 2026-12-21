@@ -68,7 +68,7 @@ TEMPLATES = [
 ]
 ```
 
-### マイグレーションファイルの生成
+### テーブル作成、変更
 
 models.pyに加えた変更を検知してマイグレーションファイルを自動生成
 
@@ -77,6 +77,13 @@ python manage.py makemigrations
 # 特定アプリだけ対象にする場合
 python manage.py makemigrations accounts
 ```
+
+DBに反映
+
+```bash
+python manage.py migrate
+```
+
 
 ### 独自ユーザーモデルの指定
 

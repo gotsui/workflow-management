@@ -1,18 +1,40 @@
 import os
 from celery import Celery
 from django.db import transaction
+from .models import Ticket
 
 celery_app = Celery(broker=os.environ["CELERY_BROKER_URL"])
 
 
 def enqueue_gitlab_fork(ticket: Ticket) -> None:
+    assignee_usernames = list(
+        ticket.assignees.order_by("id").values_list("username", flat=True)
+    )
     payload = {
         "ticket_id": ticket.id,
         "source_project": str(ticket.source_project_id),
         "target_namespace": ticket.target_namespace.strip().strip("/"),
         "target_path": f"ticket-{ticket.id}",
+        "assignees": assignee_usernames,
     }
 
     transaction.on_commit(
         lambda: celery_app.send_task("fork_gitlab_project", kwargs=payload)
     )
+
+def enqueue_dev_clones(ticket: Ticket, usernames: list[str]) -> None:
+    target_namespace = ticket.target_namespace.strip().strip("/")
+
+    def _send() -> None:
+        for username in usernames:
+            celery_app.send_task(
+                "clone_fork_to_dev",
+                kwargs={
+                    "ticket_id": ticket.id,
+                    "assignee": username,
+                    "target_namespace": target_namespace,
+                },
+            )
+
+    if usernames:
+        transaction.on_commit(_send)

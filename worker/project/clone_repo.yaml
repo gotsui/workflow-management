@@ -1,0 +1,24 @@
+- name: 担当者の開発ディレクトリへFork済みリポジトリをclone
+  hosts: dev_servers
+  vars:
+    ansible_ssh_private_key_file: /run/secrets/ansible_key
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
+    dest_dir: "/home/{{ assignee }}/work/ticket-{{ ticket_id }}"
+  tasks:
+    - name: 作業用ディレクトリを作成
+      ansible.builtin.file:
+        path: "/home/{{ assignee }}/work"
+        state: directory
+        owner: "{{ assignee }}"
+        group: "{{ assignee }}"
+        mode: "0700"
+
+    - name: Fork済みリポジトリをclone
+      ansible.builtin.git:
+        repo: "{{ clone_url }}"
+        dest: "{{ dest_dir }}"
+        clone: true
+        update: false
+      become: true
+      become_user: "{{ assignee }}"
+      no_log: true

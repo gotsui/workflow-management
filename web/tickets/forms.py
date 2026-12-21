@@ -1,7 +1,6 @@
 from django import forms
 from .models import Ticket
 
-
 class TicketCreateForm(forms.ModelForm):
     class Meta:
         model = Ticket
@@ -11,6 +10,7 @@ class TicketCreateForm(forms.ModelForm):
             "source_project_url",
             "source_project_id",
             "target_namespace",
+            "assignees",
         )
         widgets = {
             "description": forms.Textarea(attrs={"rows": 4}),
@@ -20,6 +20,7 @@ class TicketCreateForm(forms.ModelForm):
             "target_namespace": forms.TextInput(
                 attrs={"placeholder": "dev-team"}
             ),
+            "assignees": forms.CheckboxSelectMultiple(),
         }
 
     def clean_target_namespace(self) -> str:
@@ -27,3 +28,12 @@ class TicketCreateForm(forms.ModelForm):
         if not value:
             raise forms.ValidationError("Fork先ネームスペースを入力してください。")
         return value
+
+
+class TicketAssigneesForm(forms.ModelForm):
+    class Meta:
+        model = Ticket
+        fields = ("assignees",)
+        widgets = {
+            "assignees": forms.CheckboxSelectMultiple(),
+        }

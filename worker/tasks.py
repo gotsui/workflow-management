@@ -36,6 +36,7 @@ def fork_gitlab_project(
     source_project: str,
     target_namespace: str,
     target_path: str,
+    assignees: list[str] | None = None,
 ):
     base_url = os.environ["GITLAB_INTERNAL_URL"].rstrip("/")
     token = os.environ["GITLAB_TOKEN"]
@@ -64,8 +65,44 @@ def fork_gitlab_project(
         detail = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"GitLab fork failed ({e.code}): {detail}") from e
 
+    for assignee in assignees or []:
+        clone_fork_to_dev.delay(
+            ticket_id=ticket_id,
+            assignee=assignee,
+            target_namespace=target_namespace,
+        )
+
     return {
         "ticket_id": ticket_id,
         "forked_project_id": data.get("id"),
         "web_url": data.get("web_url"),
+        "assignees": assignees or [],
     }
+
+
+@app.task(name="clone_fork_to_dev")
+def clone_fork_to_dev(
+    ticket_id: int,
+    assignee: str,
+    target_namespace: str,
+):
+    if not re.match(r"^[a-z_][a-z0-9_-]{0,31}$", assignee):
+        raise ValueError(f"Invalid assignee: {assignee}")
+
+    base_url = os.environ["GITLAB_INTERNAL_URL"].rstrip("/")
+    token = os.environ["GITLAB_TOKEN"]
+    repo_path = f"{target_namespace.strip('/')}/ticket-{ticket_id}.git"
+    authed_url = base_url.replace("://", f"://oauth2:{token}@", 1) + f"/{repo_path}"
+
+    res = ansible_runner.run(
+        private_data_dir="/app/project",
+        playbook="clone_repo.yaml",
+        extravars={
+            "ticket_id": ticket_id,
+            "assignee": assignee,
+            "clone_url": authed_url,
+        },
+    )
+    if res.status != "successful":
+        raise RuntimeError(f"Ansible clone failed: {res.status}")
+    return {"status": "cloned", "ticket_id": ticket_id, "assignee": assignee}

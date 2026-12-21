@@ -13,6 +13,7 @@
         <th>ID</th>
         <th>件名</th>
         <th>起票者</th>
+        <th>担当者</th>
         <th>Fork元</th>
         <th>Fork先グループ</th>
         <th>Fork結果URL</th>
@@ -24,6 +25,14 @@
         <td>{{ ticket.id }}</td>
         <td>{{ ticket.title }}</td>
         <td>{{ ticket.reporter.username }}</td>
+        <td>
+          {% for user in ticket.assignees.all %}
+            {{ user.username }}{% if not forloop.last %}, {% endif %}
+          {% empty %}
+            未割当
+          {% endfor %}
+          (<a href="{% url 'tickets:assignees_edit' ticket.id %}">編集</a>)
+        </td>
         <td>
           {% if ticket.source_project_url %}
             <a href="{{ ticket.source_project_url }}" target="_blank" rel="noopener">ID: {{ ticket.source_project_id }}</a>
@@ -42,7 +51,7 @@
       </tr>
       {% empty %}
       <tr>
-        <td colspan="6">チケットはまだありません。</td>
+        <td colspan="7">チケットはまだありません。</td>
       </tr>
       {% endfor %}
     </tbody>
