@@ -30,6 +30,21 @@ def create_dev_user(username: str, hashed_password: str):
     return {"status": "created", "username": username}
 
 
+def ensure_develop_branch(fork_project_id: int) -> None:
+    try:
+        _gitlab_request(
+            "POST",
+            f"/projects/{fork_project_id}/repository/branches",
+            {
+                "branch": "develop",
+                "ref": "main",
+            },
+        )
+    except RuntimeError as e:
+        if "Branch already exists" not in str(e):
+            raise
+
+
 @app.task(name="fork_gitlab_project")
 def fork_gitlab_project(
     ticket_id: int,
@@ -64,6 +79,9 @@ def fork_gitlab_project(
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"GitLab fork failed ({e.code}): {detail}") from e
+
+    forked_project_id = data["id"]
+    ensure_develop_branch(forked_project_id)
 
     for assignee in assignees or []:
         clone_fork_to_dev.delay(

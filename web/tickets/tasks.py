@@ -1,4 +1,5 @@
 import os
+import urllib.parse
 from celery import Celery
 from django.db import transaction
 from .models import Ticket
@@ -38,3 +39,25 @@ def enqueue_dev_clones(ticket: Ticket, usernames: list[str]) -> None:
 
     if usernames:
         transaction.on_commit(_send)
+
+
+def enqueue_create_upstream_mr(ticket) -> None:
+    fork_target = (
+        ticket.forked_project_id
+        if ticket.forked_project_id
+        else urllib.parse.quote(
+            f"{ticket.target_namespace.strip('/')}/ticket-{ticket.id}",
+            safe="",
+        )
+    )
+    transaction.on_commit(
+        lambda: celery_app.send_task(
+            "create_upstream_mr",
+            kwargs={
+                "ticket_id": ticket.id,
+                "source_project_id": ticket.source_project_id,
+                "fork_project_id": fork_target,
+                "target_branch": "develop",
+            },
+        )
+    )
