@@ -27,6 +27,9 @@ services:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
       CELERY_BROKER_URL: ${CELERY_BROKER_URL}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-False}
+      GITLAB_WEBHOOK_SECRET: ${GITLAB_WEBHOOK_SECRET}
     volumes:
       - ./web:/app
       - static_data:/app/staticfiles
@@ -73,6 +76,7 @@ services:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL}
       GITLAB_INTERNAL_URL: ${GITLAB_INTERNAL_URL}
       GITLAB_TOKEN: ${GITLAB_TOKEN}
+      GITLAB_WEBHOOK_SECRET: ${GITLAB_WEBHOOK_SECRET}
     volumes:
       - ./worker:/app
       - ./keys/id_ed25519:/run/secrets/ansible_key:ro

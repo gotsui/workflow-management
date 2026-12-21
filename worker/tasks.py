@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -8,6 +9,84 @@ from celery import Celery
 import ansible_runner
 
 app = Celery("tasks", broker=os.environ["CELERY_BROKER_URL"])
+WEBHOOK_URL = "http://web:8000/tickets/webhooks/gitlab/"
+
+
+def _gitlab_request(method: str, path: str, body: dict | None = None):
+    base_url = os.environ["GITLAB_INTERNAL_URL"].rstrip("/")
+    token = os.environ["GITLAB_TOKEN"]
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        f"{base_url}/api/v4{path}",
+        data=data,
+        headers={
+            "PRIVATE-TOKEN": token,
+            "Content-Type": "application/json",
+        },
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"GitLab API error ({e.code}): {detail}") from e
+
+
+def wait_for_fork_ready(fork_project_id: int, timeout: int = 60) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        project = _gitlab_request("GET", f"/projects/{fork_project_id}")
+        status = project.get("import_status")
+        if status in ("finished", "none", None):
+            return
+        if status == "failed":
+            raise RuntimeError(
+                f"GitLab fork import failed: {project.get('import_error')}"
+            )
+        time.sleep(1)
+    raise TimeoutError(f"GitLab fork import timed out: project {fork_project_id}")
+
+
+def ensure_develop_branch(fork_project_id: int) -> None:
+    for attempt in range(5):
+        try:
+            _gitlab_request(
+                "POST",
+                f"/projects/{fork_project_id}/repository/branches",
+                {
+                    "branch": "develop",
+                    "ref": "main",
+                },
+            )
+            return
+        except RuntimeError as e:
+            msg = str(e)
+            if "Branch already exists" in msg:
+                return
+            if "(404)" in msg and attempt < 4:
+                time.sleep(1)
+                continue
+            raise
+
+
+def ensure_project_webhook(fork_project_id: int) -> None:
+    webhook_secret = os.environ["GITLAB_WEBHOOK_SECRET"]
+    existing = _gitlab_request("GET", f"/projects/{fork_project_id}/hooks")
+    if any(hook.get("url") == WEBHOOK_URL for hook in existing):
+        return
+
+    _gitlab_request(
+        "POST",
+        f"/projects/{fork_project_id}/hooks",
+        {
+            "url": WEBHOOK_URL,
+            "token": webhook_secret,
+            "merge_requests_events": True,
+            "push_events": False,
+            "enable_ssl_verification": False,
+        },
+    )
 
 
 @app.task(name="create_dev_user")
@@ -28,21 +107,6 @@ def create_dev_user(username: str, hashed_password: str):
     if res.status != "successful":
         raise RuntimeError(f"Ansible failed: {res.status}")
     return {"status": "created", "username": username}
-
-
-def ensure_develop_branch(fork_project_id: int) -> None:
-    try:
-        _gitlab_request(
-            "POST",
-            f"/projects/{fork_project_id}/repository/branches",
-            {
-                "branch": "develop",
-                "ref": "main",
-            },
-        )
-    except RuntimeError as e:
-        if "Branch already exists" not in str(e):
-            raise
 
 
 @app.task(name="fork_gitlab_project")
@@ -81,7 +145,9 @@ def fork_gitlab_project(
         raise RuntimeError(f"GitLab fork failed ({e.code}): {detail}") from e
 
     forked_project_id = data["id"]
+    wait_for_fork_ready(forked_project_id)
     ensure_develop_branch(forked_project_id)
+    ensure_project_webhook(forked_project_id)
 
     for assignee in assignees or []:
         clone_fork_to_dev.delay(

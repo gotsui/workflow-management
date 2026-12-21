@@ -11,4 +11,9 @@ urlpatterns = [
         views.ticket_assignees_edit_view,
         name="assignees_edit",
     ),
+    path(
+        "webhooks/gitlab/",
+        views.gitlab_webhook_view,
+        name="gitlab_webhook",
+    ),
 ]

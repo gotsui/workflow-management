@@ -40,3 +40,50 @@ class Ticket(models.Model):
 
     class Meta:
         ordering = ["-id"]
+
+
+class TicketOutput(models.Model):
+    STAGE_CHOICES = [
+        ("fork_main", "Fork先 develop → main"),
+        ("upstream_develop", "Fork元 develop への反映 MR"),
+    ]
+    STATUS_CHOICES = [
+        ("pending_approval", "承認待ち"),
+        ("merged", "マージ済み"),
+        ("building", "ビルド中"),
+        ("build_passed", "ビルド成功・テスト待ち"),
+        ("build_failed", "ビルド失敗"),
+        ("test_passed", "テスト完了"),
+    ]
+
+    ticket = models.ForeignKey(
+        "Ticket",
+        on_delete=models.CASCADE,
+        related_name="outputs",
+    )
+    stage = models.CharField("段階", max_length=24, choices=STAGE_CHOICES)
+    target_project_id = models.PositiveIntegerField("MR作成先プロジェクトID")
+    mr_iid = models.PositiveIntegerField("MR IID")
+    mr_url = models.URLField("MR URL")
+    status = models.CharField(
+        "状態",
+        max_length=24,
+        choices=STATUS_CHOICES,
+        default="pending_approval",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_ticket_outputs",
+    )
+    approved_at = models.DateTimeField("承認日時", null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["ticket", "stage", "mr_iid"],
+                name="uniq_ticket_output_stage_mr",
+            )
+        ]
