@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>チケット #{{ ticket.id }} - {{ ticket.title }}</title>
+</head>
+<body>
+  <h1>#{{ ticket.id }} {{ ticket.title }}</h1>
+  <p>起票者: {{ ticket.reporter.username }} / Fork先グループ: {{ ticket.target_namespace }}</p>
+  <p>{{ ticket.description|linebreaksbr }}</p>
+  <p>
+    確認者:
+    {% for reviewer in ticket.reviewers.all %}
+      {{ reviewer.username }}{% if not forloop.last %}, {% endif %}
+    {% empty %}
+      未設定
+    {% endfor %}
+    (<a href="{% url 'tickets:reviewers_edit' ticket.id %}">編集</a>)
+  </p>
+
+  <h2>登録済み Output</h2>
+  <table border="1" cellpadding="6" cellspacing="0">
+    <thead>
+      <tr>
+        <th>段階</th>
+        <th>MR</th>
+        <th>状態</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for output in outputs %}
+      <tr>
+        <td>{{ output.get_stage_display }}</td>
+        <td><a href="{{ output.mr_url }}" target="_blank" rel="noopener">!{{ output.mr_iid }}</a></td>
+        <td>{{ output.get_status_display }}</td>
+                <td>
+          {% if output.stage == "fork_main" and output.status == "pending_approval" and is_reviewer %}
+            <form method="post" action="{% url 'tickets:approve_fork_main' output.id %}">
+              {% csrf_token %}
+              <button type="submit">承認してマージ＆ビルド</button>
+            </form>
+          {% else %}
+            -
+          {% endif %}
+        </td>
+      </tr>
+      {% empty %}
+      <tr>
+        <td colspan="3">まだ登録された MR はありません。</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <p><a href="{% url 'tickets:list' %}">一覧へ戻る</a></p>
+</body>
+</html>

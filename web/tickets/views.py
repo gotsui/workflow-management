@@ -6,11 +6,12 @@ from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from .forms import TicketAssigneesForm, TicketCreateForm
+from .forms import TicketAssigneesForm, TicketCreateForm, TicketReviewersForm
 from .models import Ticket, TicketOutput
-from .tasks import enqueue_dev_clones, enqueue_gitlab_fork
+from .tasks import enqueue_dev_clones, enqueue_gitlab_fork, enqueue_merge_and_build_fork_main
 
 
 TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
@@ -18,7 +19,11 @@ TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
 
 @login_required
 def ticket_list_view(request):
-    tickets = Ticket.objects.select_related("reporter").prefetch_related("assignees").all()
+    tickets = (
+        Ticket.objects.select_related("reporter")
+        .prefetch_related("assignees", "outputs")
+        .all()
+    )
     return render(request, "tickets/list.html", {"tickets": tickets})
 
 
@@ -38,6 +43,29 @@ def ticket_create_view(request):
         form = TicketCreateForm()
 
     return render(request, "tickets/create.html", {"form": form})
+
+
+@login_required
+def ticket_detail_view(request, ticket_id: int):
+    ticket = get_object_or_404(
+        Ticket.objects.select_related("reporter").prefetch_related(
+            "assignees",
+            "reviewers",
+            "outputs",
+        ),
+        pk=ticket_id,
+    )
+    outputs = ticket.outputs.order_by("id")
+    is_reviewer = ticket.reviewers.filter(pk=request.user.pk).exists()
+    return render(
+        request,
+        "tickets/detail.html",
+        {
+            "ticket": ticket,
+            "outputs": outputs,
+            "is_reviewer": is_reviewer,
+        },
+    )
 
 
 @login_required
@@ -64,6 +92,26 @@ def ticket_assignees_edit_view(request, ticket_id: int):
     return render(
         request,
         "tickets/assignees_edit.html",
+        {"ticket": ticket, "form": form},
+    )
+
+
+@login_required
+@transaction.atomic
+def ticket_reviewers_edit_view(request, ticket_id: int):
+    ticket = get_object_or_404(Ticket, pk=ticket_id)
+
+    if request.method == "POST":
+        form = TicketReviewersForm(request.POST, instance=ticket)
+        if form.is_valid():
+            form.save()
+            return redirect("tickets:detail", ticket_id=ticket.id)
+    else:
+        form = TicketReviewersForm(instance=ticket)
+
+    return render(
+        request,
+        "tickets/reviewers_edit.html",
         {"ticket": ticket, "form": form},
     )
 
@@ -114,3 +162,23 @@ def gitlab_webhook_view(request):
         )
 
     return JsonResponse({"ok": True})
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def approve_fork_main_view(request, output_id: int):
+    output = get_object_or_404(
+        TicketOutput.objects.select_for_update().select_related("ticket"),
+        pk=output_id,
+        stage="fork_main",
+    )
+    if not output.ticket.reviewers.filter(pk=request.user.pk).exists():
+        return HttpResponseForbidden("このチケットの確認者ではありません。")
+
+    output.approved_by = request.user
+    output.approved_at = timezone.now()
+    output.status = "building"
+    output.save(update_fields=["approved_by", "approved_at", "status"])
+    enqueue_merge_and_build_fork_main(output)
+    return redirect("tickets:detail", ticket_id=output.ticket_id)

@@ -17,13 +17,14 @@
         <th>Fork元</th>
         <th>Fork先グループ</th>
         <th>Fork結果URL</th>
+        <th>Output</th>
       </tr>
     </thead>
     <tbody>
       {% for ticket in tickets %}
       <tr>
         <td>{{ ticket.id }}</td>
-        <td>{{ ticket.title }}</td>
+        <td><a href="{% url 'tickets:detail' ticket.id %}">{{ ticket.title }}</a></td>
         <td>{{ ticket.reporter.username }}</td>
         <td>
           {% for user in ticket.assignees.all %}
@@ -47,6 +48,16 @@
           {% else %}
             処理待ち
           {% endif %}
+        </td>
+        <td>
+          {% for output in ticket.outputs.all %}
+            <div>
+              <a href="{{ output.mr_url }}" target="_blank" rel="noopener">!{{ output.mr_iid }}</a>
+              （{{ output.get_status_display }}）
+            </div>
+          {% empty %}
+            未登録
+          {% endfor %}
         </td>
       </tr>
       {% empty %}

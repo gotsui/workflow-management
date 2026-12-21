@@ -190,3 +190,23 @@ def clone_fork_to_dev(
     if res.status != "successful":
         raise RuntimeError(f"Ansible clone failed: {res.status}")
     return {"status": "cloned", "ticket_id": ticket_id, "assignee": assignee}
+
+
+@app.task(name="merge_and_build_fork_main")
+def merge_and_build_fork_main(project_id: int, mr_iid: int):
+    _gitlab_request(
+        "PUT",
+        f"/projects/{project_id}/merge_requests/{mr_iid}/merge",
+        {"should_remove_source_branch": False},
+    )
+    try:
+        pipeline = _gitlab_request(
+            "POST",
+            f"/projects/{project_id}/pipeline",
+            {"ref": "main"},
+        )
+        return {"pipeline_id": pipeline.get("id"), "web_url": pipeline.get("web_url")}
+    except RuntimeError as e:
+        if "Missing CI config file" in str(e):
+            return {"pipeline_id": None, "skipped": "no .gitlab-ci.yml"}
+        raise

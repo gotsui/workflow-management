@@ -11,6 +11,7 @@ class TicketCreateForm(forms.ModelForm):
             "source_project_id",
             "target_namespace",
             "assignees",
+            "reviewers",
         )
         widgets = {
             "description": forms.Textarea(attrs={"rows": 4}),
@@ -21,6 +22,7 @@ class TicketCreateForm(forms.ModelForm):
                 attrs={"placeholder": "dev-team"}
             ),
             "assignees": forms.CheckboxSelectMultiple(),
+            "reviewers": forms.CheckboxSelectMultiple(),
         }
 
     def clean_target_namespace(self) -> str:
@@ -36,4 +38,13 @@ class TicketAssigneesForm(forms.ModelForm):
         fields = ("assignees",)
         widgets = {
             "assignees": forms.CheckboxSelectMultiple(),
+        }
+
+
+class TicketReviewersForm(forms.ModelForm):
+    class Meta:
+        model = Ticket
+        fields = ("reviewers",)
+        widgets = {
+            "reviewers": forms.CheckboxSelectMultiple(),
         }

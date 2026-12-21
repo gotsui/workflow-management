@@ -61,3 +61,17 @@ def enqueue_create_upstream_mr(ticket) -> None:
             },
         )
     )
+
+
+def enqueue_merge_and_build_fork_main(output) -> None:
+    project_id = output.target_project_id
+    mr_iid = output.mr_iid
+    transaction.on_commit(
+        lambda: celery_app.send_task(
+            "merge_and_build_fork_main",
+            kwargs={
+                "project_id": project_id,
+                "mr_iid": mr_iid,
+            },
+        )
+    )
