@@ -3,6 +3,7 @@ FROM python:3.15.3
 RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-server \
     sudo \
+    git \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/run/sshd
 

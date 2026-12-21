@@ -71,6 +71,8 @@ services:
     command: celery -A tasks worker --loglevel=info
     environment:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL}
+      GITLAB_INTERNAL_URL: ${GITLAB_INTERNAL_URL}
+      GITLAB_TOKEN: ${GITLAB_TOKEN}
     volumes:
       - ./worker:/app
       - ./keys/id_ed25519:/run/secrets/ansible_key:ro
@@ -88,9 +90,33 @@ services:
       - ./keys/id_ed25519.pub:/tmp/ansible_key.pub:ro
       - dev_home:/home
 
+  gitlab:
+    image: gitlab/gitlab-ce:19.6.4-ce.0
+    hostname: gitlab
+    restart: unless-stopped
+    shm_size: "256m"
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://localhost/gitlab'
+        nginx['listen_port'] = 8081
+        nginx['listen_https'] = false
+        gitlab_rails['gitlab_shell_ssh_port'] = 2223
+        puma['worker_processes'] = 2
+        sidekiq['concurrency'] = 5
+        prometheus_monitoring['enable'] = false
+    ports:
+      - "2223:22"
+    volumes:
+      - gitlab_config:/etc/gitlab
+      - gitlab_logs:/var/log/gitlab
+      - gitlab_data:/var/opt/gitlab
+
 volumes:
   pg_data:
   redis_data:
   dev_home:
   static_data:
   media_data:
+  gitlab_config:
+  gitlab_logs:
+  gitlab_data:

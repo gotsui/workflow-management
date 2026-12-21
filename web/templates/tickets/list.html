@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>チケット一覧</title>
+</head>
+<body>
+  <h1>チケット一覧</h1>
+  <p><a href="{% url 'tickets:create' %}">新規チケット作成</a></p>
+  <table border="1" cellpadding="6" cellspacing="0">
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>件名</th>
+        <th>起票者</th>
+        <th>Fork元</th>
+        <th>Fork先グループ</th>
+        <th>Fork結果URL</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ticket in tickets %}
+      <tr>
+        <td>{{ ticket.id }}</td>
+        <td>{{ ticket.title }}</td>
+        <td>{{ ticket.reporter.username }}</td>
+        <td>
+          {% if ticket.source_project_url %}
+            <a href="{{ ticket.source_project_url }}" target="_blank" rel="noopener">ID: {{ ticket.source_project_id }}</a>
+          {% else %}
+            ID: {{ ticket.source_project_id }}
+          {% endif %}
+        </td>
+        <td>{{ ticket.target_namespace }}</td>
+        <td>
+          {% if ticket.forked_url %}
+            <a href="{{ ticket.forked_url }}" target="_blank" rel="noopener">{{ ticket.forked_url }}</a>
+          {% else %}
+            処理待ち
+          {% endif %}
+        </td>
+      </tr>
+      {% empty %}
+      <tr>
+        <td colspan="6">チケットはまだありません。</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</body>
+</html>

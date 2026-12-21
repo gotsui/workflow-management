@@ -1,0 +1,29 @@
+from django import forms
+from .models import Ticket
+
+
+class TicketCreateForm(forms.ModelForm):
+    class Meta:
+        model = Ticket
+        fields = (
+            "title",
+            "description",
+            "source_project_url",
+            "source_project_id",
+            "target_namespace",
+        )
+        widgets = {
+            "description": forms.Textarea(attrs={"rows": 4}),
+            "source_project_url": forms.URLInput(
+                attrs={"placeholder": "http://localhost:40080/gitlab/root/ticket-system"}
+            ),
+            "target_namespace": forms.TextInput(
+                attrs={"placeholder": "dev-team"}
+            ),
+        }
+
+    def clean_target_namespace(self) -> str:
+        value = self.cleaned_data["target_namespace"].strip().strip("/")
+        if not value:
+            raise forms.ValidationError("Fork先ネームスペースを入力してください。")
+        return value

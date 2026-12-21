@@ -10,7 +10,7 @@ def signup_view(request):
         form = SignUpForm(request.POST)
         if form.is_valid():
             user = form.save()
-            enqueue_dev_user(user)
+            enqueue_dev_user(user, form.cleaned_data["password1"])
             return redirect('accounts:signup_done')
     else:
         form = SignUpForm()

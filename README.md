@@ -67,3 +67,32 @@ TEMPLATES = [
     },
 ]
 ```
+
+### マイグレーションファイルの生成
+
+models.pyに加えた変更を検知してマイグレーションファイルを自動生成
+
+```bash
+python manage.py makemigrations
+# 特定アプリだけ対象にする場合
+python manage.py makemigrations accounts
+```
+
+### 独自ユーザーモデルの指定
+
+settings.py
+
+```diff
++ AUTH_USER_MODEL = 'accounts.User'
+```
+
+
+## GitLab
+
+### パーソナルアクセストークン
+
+1. アバターメニュー > プロフィールを編集 > アクセス > パーソナルアクセストークン
+2. トークンを生成 > レガシートークン
+3. トークン名を入力
+4. スコープを選択 > api
+5. トークンを生成

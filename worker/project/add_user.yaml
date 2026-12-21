@@ -4,17 +4,21 @@
     ansible_ssh_private_key_file: /run/secrets/ansible_key
     ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
   tasks:
-    - name: ユーザー作成とsudo権限付与
+    - name: ユーザー作成
       ansible.builtin.user:
         name: "{{ username }}"
         shell: /bin/bash
-        groups: sudo
-        append: true
+        password: "{{ hashed_password }}"
+        update_password: on_create
         create_home: true
 
-    - name: 公開鍵の登録（指定がある場合）
-      ansible.posix.authorized_key:
-        user: "{{ username }}"
-        state: present
-        key: "{{ user_pubkey }}"
-      when: user_pubkey is defined and user_pubkey != ""
+    - name: ホームディレクトリの権限を本人のみに絞る
+      ansible.builtin.file:
+        path: "/home/{{ username }}"
+        owner: "{{ username }}"
+        group: "{{ username }}"
+        mode: "0700"
+
+    - name: 初回SSHログイン時にパスワード変更を強制
+      ansible.builtin.command: "chage -d 0 {{ username }}"
+      changed_when: false
