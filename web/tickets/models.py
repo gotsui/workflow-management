@@ -29,6 +29,7 @@ class Ticket(models.Model):
         null=True,
         blank=True,
     )
+    base_commit_sha = models.CharField("改修前SHA", max_length=40, blank=True)
     assignees = models.ManyToManyField(
         settings.AUTH_USER_MODEL,
         blank=True,
@@ -92,6 +93,7 @@ class TicketOutput(models.Model):
     pipeline_id = models.PositiveIntegerField("パイプラインID", null=True, blank=True)
     pipeline_url = models.URLField("パイプラインURL", blank=True)
     artifact_url = models.URLField("ビルド成果物URL", blank=True)
+    head_commit_sha = models.CharField("完了時点SHA", max_length=40, blank=True)
     approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

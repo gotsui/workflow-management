@@ -27,4 +27,9 @@ urlpatterns = [
         views.approve_fork_main_view,
         name="approve_fork_main",
     ),
+    path(
+        "internal/<int:ticket_id>/fork-completed/",
+        views.internal_fork_completed_view,
+        name="internal_fork_completed",
+    ),
 ]

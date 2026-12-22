@@ -101,6 +101,33 @@ def ensure_project_webhook(fork_project_id: int) -> None:
     )
 
 
+def notify_web_fork_completed(
+    ticket_id: int,
+    forked_project_id: int,
+    forked_url: str,
+    base_commit_sha: str,
+) -> None:
+    secret = os.environ["GITLAB_WEBHOOK_SECRET"]
+    browser_url = forked_url.replace("http://localhost/gitlab", "http://localhost:40080/gitlab", 1)
+    req = urllib.request.Request(
+        f"http://web:8000/tickets/internal/{ticket_id}/fork-completed/",
+        data=json.dumps(
+            {
+                "forked_project_id": forked_project_id,
+                "forked_url": browser_url,
+                "base_commit_sha": base_commit_sha,
+            }
+        ).encode("utf-8"),
+        headers={
+            "X-Internal-Token": secret,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        resp.read()
+
+
 @app.task(name="create_dev_user")
 def create_dev_user(username: str, hashed_password: str):
     if not re.match(r"^[a-z_][a-z0-9_-]{0,31}$", username):
@@ -160,6 +187,15 @@ def fork_gitlab_project(
     wait_for_fork_ready(forked_project_id)
     ensure_develop_branch(forked_project_id)
     ensure_project_webhook(forked_project_id)
+
+    dev_branch = _gitlab_request("GET", f"/projects/{forked_project_id}/repository/branches/develop")
+    base_commit_sha = (dev_branch.get("commit") or {}).get("id", "")
+    notify_web_fork_completed(
+        ticket_id=ticket_id,
+        forked_project_id=forked_project_id,
+        forked_url=data.get("web_url", ""),
+        base_commit_sha=base_commit_sha,
+    )
 
     for assignee in assignees or []:
         clone_fork_to_dev.delay(

@@ -7,6 +7,20 @@
 <body>
   <h1>#{{ ticket.id }} {{ ticket.title }}</h1>
   <p>状態: {{ ticket.get_status_display }}</p>
+  <p>
+    Fork先:
+    {% if ticket.forked_url %}
+      <a href="{{ ticket.forked_url }}" target="_blank" rel="noopener">{{ ticket.forked_url }}</a>
+    {% else %}
+      処理待ち
+    {% endif %}
+    / 改修前SHA:
+    {% if ticket.base_commit_sha %}
+      <code title="{{ ticket.base_commit_sha }}">{{ ticket.base_commit_sha|slice:":8" }}</code>
+    {% else %}
+      -
+    {% endif %}
+  </p>
   <p>起票者: {{ ticket.reporter.username }} / Fork先グループ: {{ ticket.target_namespace }}</p>
   <p>{{ ticket.description|linebreaksbr }}</p>
   <p>
@@ -27,6 +41,7 @@
         <th>MR</th>
         <th>状態</th>
         <th>ビルド成果物</th>
+        <th>完了SHA</th>
         <th>承認者</th>
         <th>操作</th>
       </tr>
@@ -45,6 +60,16 @@
             -
           {% endif %}
         </td>
+         <td>
+           {% if output.head_commit_sha %}
+             <code title="{{ output.head_commit_sha }}">{{ output.head_commit_sha|slice:":8" }}</code>
+            {% if ticket.forked_url and ticket.base_commit_sha %}
+              （<a href="{{ ticket.forked_url }}/-/compare/{{ ticket.base_commit_sha }}...{{ output.head_commit_sha }}" target="_blank" rel="noopener">差分比較</a>）
+            {% endif %}
+           {% else %}
+             -
+           {% endif %}
+         </td>
         <td>
           {% if output.approved_by %}
             {{ output.approved_by.username }}

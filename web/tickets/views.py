@@ -160,8 +160,15 @@ def gitlab_webhook_view(request):
 
         if pipeline_status == "success":
             output.status = "build_passed"
+            output.head_commit_sha = attrs.get("sha", "")
             output.save(
-                update_fields=["pipeline_id", "pipeline_url", "artifact_url", "status"]
+                update_fields=[
+                    "pipeline_id",
+                    "pipeline_url",
+                    "artifact_url",
+                    "head_commit_sha",
+                    "status",
+                ]
             )
             ticket.status = "completed"
             ticket.save(update_fields=["status"])
@@ -248,3 +255,21 @@ def approve_fork_main_view(request, output_id: int):
     output.save(update_fields=["approved_by", "approved_at", "status"])
     enqueue_merge_and_build_fork_main(output)
     return redirect("tickets:detail", ticket_id=output.ticket_id)
+
+
+@csrf_exempt
+@require_POST
+@transaction.atomic
+def internal_fork_completed_view(request, ticket_id: int):
+    expected = os.environ.get("GITLAB_WEBHOOK_SECRET", "")
+    received = request.headers.get("X-Internal-Token", "")
+    if not expected or not hmac.compare_digest(expected, received):
+        return HttpResponseForbidden("Invalid internal token")
+
+    payload = json.loads(request.body.decode("utf-8"))
+    ticket = get_object_or_404(Ticket.objects.select_for_update(), pk=ticket_id)
+    ticket.forked_project_id = payload.get("forked_project_id")
+    ticket.forked_url = payload.get("forked_url", "")
+    ticket.base_commit_sha = payload.get("base_commit_sha", "")
+    ticket.save(update_fields=["forked_project_id", "forked_url", "base_commit_sha"])
+    return JsonResponse({"ok": True})
