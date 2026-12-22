@@ -6,9 +6,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from celery import Celery
+from celery.schedules import crontab
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import ansible_runner
 
 app = Celery("tasks", broker=os.environ["CELERY_BROKER_URL"])
+app.conf.timezone = "Asia/Tokyo"
+app.conf.beat_schedule = {
+    "daily-git-snapshot-1900": {
+        "task": "daily_git_snapshot",
+        "schedule": crontab(hour=19, minute=0),
+    },
+}
+
 WEBHOOK_URL = "http://web:8000/tickets/webhooks/gitlab/"
 
 
@@ -211,3 +222,16 @@ def merge_and_build_fork_main(project_id: int, mr_iid: int):
         if "Missing CI config file" in str(e):
             return {"pipeline_id": None, "skipped": "no .gitlab-ci.yml"}
         raise
+
+
+@app.task(name="daily_git_snapshot")
+def daily_git_snapshot(snapshot_date: str | None = None):
+    target_date = snapshot_date or datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d")
+    res = ansible_runner.run(
+        private_data_dir="/app/project",
+        playbook="daily_snapshot.yaml",
+        extravars={"snapshot_date": target_date},
+    )
+    if res.status != "successful":
+        raise RuntimeError(f"Ansible daily snapshot failed: {res.status}")
+    return {"status": "ok", "snapshot_date": target_date}

@@ -121,6 +121,16 @@ services:
     volumes:
       - gitlab_runner_config:/etc/gitlab-runner
 
+  beat:
+    build: ./worker
+    command: celery -A tasks beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+    restart: unless-stopped
+    environment:
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL}
+      TZ: Asia/Tokyo
+    depends_on:
+      - redis
+
 volumes:
   pg_data:
   redis_data:

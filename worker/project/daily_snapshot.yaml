@@ -1,0 +1,91 @@
+- name: 担当者の作業ディレクトリを日次で add / commit / push
+  hosts: dev_servers
+  vars:
+    ansible_ssh_private_key_file: /run/secrets/ansible_key
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
+  tasks:
+    - name: 対象チケットリポジトリを検索
+      ansible.builtin.command:
+        argv:
+          - find
+          - /home
+          - -maxdepth
+          - "4"
+          - -type
+          - d
+          - -name
+          - .git
+      register: find_cmd
+      changed_when: false
+
+    - name: /home/<担当者>/work/ticket-<数字> のリポジトリだけを抽出
+      ansible.builtin.set_fact:
+        target_repos: >-
+          {{
+            find_cmd.stdout_lines
+            | map('dirname')
+            | select('match', '^/home/[^/]+/work/ticket-[0-9]+$')
+            | list
+          }}
+
+    - name: 見つかった対象リポジトリ一覧を表示
+      ansible.builtin.debug:
+        var: target_repos
+
+    - name: 各リポジトリのディレクトリ所有者を取得
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ target_repos }}"
+      register: repo_stats
+
+    - name: 個人ブランチの差分を日次コミットしてpush
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - -c
+          - |
+            set -eu
+            repo="$1"
+            owner="$2"
+            snap_date="$3"
+
+            branch="$(git -C "$repo" branch --show-current)"
+            if [ -z "$branch" ] || [ "$branch" != "feature/$owner" ]; then
+              echo "SKIP_BRANCH:${branch:-detached}"
+              exit 0
+            fi
+
+            git -C "$repo" config --get user.name >/dev/null 2>&1 || git -C "$repo" config user.name "$owner"
+            git -C "$repo" config --get user.email >/dev/null 2>&1 || git -C "$repo" config user.email "${owner}@local"
+
+            git -C "$repo" add -A
+            if git -C "$repo" diff --cached --quiet; then
+              echo "NO_CHANGES"
+              exit 0
+            fi
+
+            git -C "$repo" commit -m "daily snapshot: ${snap_date} (${owner})"
+            if git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+              git -C "$repo" push
+            else
+              git -C "$repo" push -u origin "$branch"
+            fi
+            echo "PUSHED"
+          - _
+          - "{{ item.item }}"
+          - "{{ item.stat.pw_name }}"
+          - "{{ snapshot_date }}"
+      loop: "{{ repo_stats.results }}"
+      loop_control:
+        label: "{{ item.item }} ({{ item.stat.pw_name }})"
+      become: true
+      become_user: "{{ item.stat.pw_name }}"
+      register: snapshot_results
+      changed_when: "'PUSHED' in (snapshot_results.stdout | default(''))"
+
+    - name: 各リポジトリの処理結果を表示
+      ansible.builtin.debug:
+        msg: "{{ item.item.item }} -> {{ item.stdout | default(item.msg | default('skipped')) }}"
+      loop: "{{ snapshot_results.results }}"
+      loop_control:
+        label: "{{ item.item.item }}"
