@@ -126,47 +126,17 @@ def gitlab_webhook_view(request):
         return HttpResponseForbidden("Invalid webhook token")
 
     payload = json.loads(request.body.decode("utf-8"))
-    if payload.get("object_kind") != "merge_request":
-        return JsonResponse({"ignored": True})
-
+    object_kind = payload.get("object_kind")
     project = payload.get("project") or {}
     path_with_ns = project.get("path_with_namespace", "")
     project_slug = path_with_ns.rsplit("/", 1)[-1] if path_with_ns else project.get("name", "")
-    match = TICKET_PATH_RE.match(project_slug)
-    if not match:
-        return JsonResponse({"ignored": True})
-
     attrs = payload.get("object_attributes") or {}
-    action = attrs.get("action")
-    source_branch = attrs.get("source_branch", "")
-    target_branch = attrs.get("target_branch", "")
 
-    if (
-        source_branch == "develop"
-        and target_branch == "main"
-        and attrs.get("source_project_id") == attrs.get("target_project_id")
-    ):
-        ticket = Ticket.objects.select_for_update().get(pk=int(match.group(1)))
-        defaults = {
-            "target_project_id": attrs["target_project_id"],
-            "mr_url": attrs.get("url", ""),
-        }
-        if action in ("open", "reopen"):
-            defaults["status"] = "pending_approval"
-
-        TicketOutput.objects.update_or_create(
-            ticket=ticket,
-            stage="fork_main",
-            mr_iid=attrs["iid"],
-            defaults=defaults,
-        )
-
-    if payload.get("object_kind") == "pipeline":
+    if object_kind == "pipeline":
         match = TICKET_PATH_RE.match(project_slug)
         if not match:
-            return JsonResponse({"ignored": True})
+            return JsonResponse({"ignored": True, "reason": "not ticket project"})
 
-        attrs = payload.get("object_attributes") or {}
         if attrs.get("ref") != "main":
             return JsonResponse({"ignored": True, "reason": "not main pipeline"})
 
@@ -202,6 +172,62 @@ def gitlab_webhook_view(request):
             )
 
         return JsonResponse({"ok": True})
+
+    if object_kind != "merge_request":
+        return JsonResponse({"ignored": True, "reason": "unsupported object_kind"})
+
+    action = attrs.get("action")
+    source_branch = attrs.get("source_branch", "")
+    target_branch = attrs.get("target_branch", "")
+
+    if (
+        source_branch == "develop"
+        and target_branch == "main"
+        and attrs.get("source_project_id") == attrs.get("target_project_id")
+        and action in ("open", "reopen")
+    ):
+        match = TICKET_PATH_RE.match(project_slug)
+        if not match:
+            return JsonResponse({"ignored": True})
+        ticket = Ticket.objects.select_for_update().get(pk=int(match.group(1)))
+        TicketOutput.objects.update_or_create(
+            ticket=ticket,
+            stage="fork_main",
+            mr_iid=attrs["iid"],
+            defaults={
+                "target_project_id": attrs["target_project_id"],
+                "mr_url": attrs.get("url", ""),
+                "status": "pending_approval",
+            },
+        )
+        return JsonResponse({"ok": True})
+
+    if (
+        source_branch == "main"
+        and target_branch == "develop"
+        and attrs.get("source_project_id") != attrs.get("target_project_id")
+        and action in ("open", "reopen", "merge")
+    ):
+        source = attrs.get("source") or {}
+        src_path = source.get("path_with_namespace", "")
+        src_slug = src_path.rsplit("/", 1)[-1] if src_path else source.get("name", "")
+        match = TICKET_PATH_RE.match(src_slug)
+        if not match:
+            return JsonResponse({"ignored": True})
+        ticket = Ticket.objects.select_for_update().get(pk=int(match.group(1)))
+        TicketOutput.objects.update_or_create(
+            ticket=ticket,
+            stage="upstream_develop",
+            mr_iid=attrs["iid"],
+            defaults={
+                "target_project_id": attrs["target_project_id"],
+                "mr_url": attrs.get("url", ""),
+                "status": "merged" if action == "merge" else "pending_approval",
+            },
+        )
+        return JsonResponse({"ok": True})
+
+    return JsonResponse({"ignored": True, "reason": "not target MR event"})
 
 
 @login_required

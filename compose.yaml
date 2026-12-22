@@ -115,6 +115,12 @@ services:
       - gitlab_logs:/var/log/gitlab
       - gitlab_data:/var/opt/gitlab
 
+  gitlab-runner:
+    build: ./gitlab-runner
+    restart: unless-stopped
+    volumes:
+      - gitlab_runner_config:/etc/gitlab-runner
+
 volumes:
   pg_data:
   redis_data:
@@ -124,3 +130,4 @@ volumes:
   gitlab_config:
   gitlab_logs:
   gitlab_data:
+  gitlab_runner_config:

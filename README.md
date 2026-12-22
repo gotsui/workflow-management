@@ -122,3 +122,29 @@ grep 'Password:' /etc/gitlab/initial_root_password
 3. トークン名を入力
 4. スコープを選択 > api
 5. トークンを生成
+
+## GitLab Runner
+
+### 初回設定
+
+接続するGitLab、使用する認証トークン、実行方式を設定
+
+GitLabの管理者エリア > CI/CD > Runner
+
+1. インスタンスランナーを作成
+2. タグのないジョブの実行にチェック
+3. Runnerを作成
+4. Runner認証トークンを確認
+5. 下記コマンドを実行
+
+```bash
+gitlab-runner register \
+  --non-interactive \
+  --url "http://gitlab:8081/gitlab" \
+  --clone-url "http://gitlab:8081/gitlab" \
+  --token "glrt-ここに画面のトークンを貼る" \
+  --executor "shell"
+```
+
+GitLab Runnerを再起動し、GitLab 管理画面で「オンライン」になったことを確認  
+(GitLabの管理者エリア > CI/CD > Runner)
