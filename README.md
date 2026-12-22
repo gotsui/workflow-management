@@ -96,6 +96,17 @@ settings.py
 
 ## GitLab
 
+### 初回アクセス
+
+- 初期ユーザー名: `root`
+- 初期パスワード: /etc/gitlab/initial_root_password
+
+```bash
+grep 'Password:' /etc/gitlab/initial_root_password
+```
+
+`/etc/gitlab/initial_root_password`は初回起動から24時間で自動削除される
+
 ### ネットワークへの要求を許可
 
 管理者エリア > 設定 > ネットワーク > アウトバウンドリクエスト
