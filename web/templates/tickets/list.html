@@ -11,6 +11,7 @@
     <thead>
       <tr>
         <th>ID</th>
+        <th>状態</th>
         <th>件名</th>
         <th>起票者</th>
         <th>担当者</th>
@@ -24,6 +25,7 @@
       {% for ticket in tickets %}
       <tr>
         <td>{{ ticket.id }}</td>
+        <td>{{ ticket.get_status_display }}</td>
         <td><a href="{% url 'tickets:detail' ticket.id %}">{{ ticket.title }}</a></td>
         <td>{{ ticket.reporter.username }}</td>
         <td>

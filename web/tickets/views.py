@@ -161,7 +161,47 @@ def gitlab_webhook_view(request):
             defaults=defaults,
         )
 
-    return JsonResponse({"ok": True})
+    if payload.get("object_kind") == "pipeline":
+        match = TICKET_PATH_RE.match(project_slug)
+        if not match:
+            return JsonResponse({"ignored": True})
+
+        attrs = payload.get("object_attributes") or {}
+        if attrs.get("ref") != "main":
+            return JsonResponse({"ignored": True, "reason": "not main pipeline"})
+
+        ticket = Ticket.objects.select_for_update().get(pk=int(match.group(1)))
+        output = (
+            TicketOutput.objects.select_for_update()
+            .filter(ticket=ticket, stage="fork_main")
+            .order_by("-id")
+            .first()
+        )
+        if not output:
+            return JsonResponse({"ignored": True, "reason": "no fork_main output"})
+
+        pipeline_status = attrs.get("status")
+        pipeline_id = attrs.get("id")
+        web_url = project.get("web_url", "").rstrip("/")
+        output.pipeline_id = pipeline_id
+        if web_url and pipeline_id:
+            output.pipeline_url = f"{web_url}/-/pipelines/{pipeline_id}"
+            output.artifact_url = f"{web_url}/-/pipelines/{pipeline_id}/builds"
+
+        if pipeline_status == "success":
+            output.status = "build_passed"
+            output.save(
+                update_fields=["pipeline_id", "pipeline_url", "artifact_url", "status"]
+            )
+            ticket.status = "completed"
+            ticket.save(update_fields=["status"])
+        elif pipeline_status == "failed":
+            output.status = "build_failed"
+            output.save(
+                update_fields=["pipeline_id", "pipeline_url", "artifact_url", "status"]
+            )
+
+        return JsonResponse({"ok": True})
 
 
 @login_required

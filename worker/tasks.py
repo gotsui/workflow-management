@@ -85,6 +85,7 @@ def ensure_project_webhook(fork_project_id: int) -> None:
             "merge_requests_events": True,
             "push_events": False,
             "enable_ssl_verification": False,
+            "pipeline_events": True,
         },
     )
 

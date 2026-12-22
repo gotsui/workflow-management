@@ -6,6 +6,7 @@
 </head>
 <body>
   <h1>#{{ ticket.id }} {{ ticket.title }}</h1>
+  <p>状態: {{ ticket.get_status_display }}</p>
   <p>起票者: {{ ticket.reporter.username }} / Fork先グループ: {{ ticket.target_namespace }}</p>
   <p>{{ ticket.description|linebreaksbr }}</p>
   <p>
@@ -25,6 +26,8 @@
         <th>段階</th>
         <th>MR</th>
         <th>状態</th>
+        <th>ビルド成果物</th>
+        <th>承認者</th>
         <th>操作</th>
       </tr>
     </thead>
@@ -34,7 +37,22 @@
         <td>{{ output.get_stage_display }}</td>
         <td><a href="{{ output.mr_url }}" target="_blank" rel="noopener">!{{ output.mr_iid }}</a></td>
         <td>{{ output.get_status_display }}</td>
-                <td>
+        <td>
+          {% if output.artifact_url %}
+            <a href="{{ output.artifact_url }}" target="_blank" rel="noopener">成果物一覧</a>
+            （<a href="{{ output.pipeline_url }}" target="_blank" rel="noopener">Pipeline #{{ output.pipeline_id }}</a>）
+          {% else %}
+            -
+          {% endif %}
+        </td>
+        <td>
+          {% if output.approved_by %}
+            {{ output.approved_by.username }}
+          {% else %}
+            -
+          {% endif %}
+        </td>
+        <td>
           {% if output.stage == "fork_main" and output.status == "pending_approval" and is_reviewer %}
             <form method="post" action="{% url 'tickets:approve_fork_main' output.id %}">
               {% csrf_token %}

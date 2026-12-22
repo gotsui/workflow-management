@@ -2,6 +2,11 @@ from django.conf import settings
 from django.db import models
 
 class Ticket(models.Model):
+    STATUS_CHOICES = [
+        ("in_progress", "対応中"),
+        ("completed", "完了"),
+    ]
+
     title = models.CharField("件名", max_length=200)
     description = models.TextField("内容", blank=True)
     source_project_url = models.URLField(
@@ -35,6 +40,12 @@ class Ticket(models.Model):
         blank=True,
         related_name="reviewing_tickets",
         verbose_name="確認者",
+    )
+    status = models.CharField(
+        "チケット状態",
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="in_progress",
     )
     reporter = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -77,6 +88,10 @@ class TicketOutput(models.Model):
         choices=STATUS_CHOICES,
         default="pending_approval",
     )
+    approved_at = models.DateTimeField("承認日時", null=True, blank=True)
+    pipeline_id = models.PositiveIntegerField("パイプラインID", null=True, blank=True)
+    pipeline_url = models.URLField("パイプラインURL", blank=True)
+    artifact_url = models.URLField("ビルド成果物URL", blank=True)
     approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -84,7 +99,6 @@ class TicketOutput(models.Model):
         blank=True,
         related_name="approved_ticket_outputs",
     )
-    approved_at = models.DateTimeField("承認日時", null=True, blank=True)
 
     class Meta:
         constraints = [
