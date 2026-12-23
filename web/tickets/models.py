@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 class Ticket(models.Model):
     STATUS_CHOICES = [
@@ -9,6 +10,7 @@ class Ticket(models.Model):
 
     title = models.CharField("件名", max_length=200)
     description = models.TextField("内容", blank=True)
+    due_date = models.DateField("期日", null=True, blank=True)
     source_project_url = models.URLField(
         "Fork元URL",
         blank=True,
@@ -58,6 +60,12 @@ class Ticket(models.Model):
 
     class Meta:
         ordering = ["-id"]
+
+    @property
+    def is_overdue(self) -> bool:
+        if not self.due_date or self.status == "completed":
+            return False
+        return self.due_date < timezone.localdate()
 
 
 class TicketOutput(models.Model):

@@ -6,7 +6,15 @@
 </head>
 <body>
   <h1>#{{ ticket.id }} {{ ticket.title }}</h1>
-  <p>状態: {{ ticket.get_status_display }}</p>
+  {% if ticket.is_overdue %}
+    <p style="color: #d00; font-weight: bold; border: 1px solid #d00; padding: 8px;">
+      警告: このチケットは期日（{{ ticket.due_date|date:"Y-m-d" }}）を過ぎています。
+    </p>
+  {% endif %}
+  <p>
+    状態: {{ ticket.get_status_display }} /
+    期日: {% if ticket.due_date %}{{ ticket.due_date|date:"Y-m-d" }}{% else %}未設定{% endif %}
+  </p>
   <p>
     Fork先:
     {% if ticket.forked_url %}

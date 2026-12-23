@@ -7,6 +7,7 @@ class TicketCreateForm(forms.ModelForm):
         fields = (
             "title",
             "description",
+            "due_date",
             "source_project_url",
             "source_project_id",
             "target_namespace",
@@ -15,6 +16,7 @@ class TicketCreateForm(forms.ModelForm):
         )
         widgets = {
             "description": forms.Textarea(attrs={"rows": 4}),
+            "due_date": forms.DateInput(attrs={"type": "date"}),
             "source_project_url": forms.URLInput(
                 attrs={"placeholder": "http://localhost:40080/gitlab/root/ticket-system"}
             ),
