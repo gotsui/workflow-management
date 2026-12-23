@@ -16,6 +16,10 @@
     期日: {% if ticket.due_date %}{{ ticket.due_date|date:"Y-m-d" }}{% else %}未設定{% endif %}
   </p>
   <p>
+    本流リポジトリ:
+    <a href="{{ ticket.upstream_repo.gitlab_url }}" target="_blank" rel="noopener">{{ ticket.upstream_repo.name }}</a>
+  </p>
+  <p>
     Fork先:
     {% if ticket.forked_url %}
       <a href="{{ ticket.forked_url }}" target="_blank" rel="noopener">{{ ticket.forked_url }}</a>
@@ -98,7 +102,7 @@
       </tr>
       {% empty %}
       <tr>
-        <td colspan="3">まだ登録された MR はありません。</td>
+        <td colspan="7">まだ登録された MR はありません。</td>
       </tr>
       {% endfor %}
     </tbody>

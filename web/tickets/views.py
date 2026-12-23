@@ -9,8 +9,13 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from .forms import TicketAssigneesForm, TicketCreateForm, TicketReviewersForm
-from .models import Ticket, TicketOutput
+from .forms import (
+    TicketAssigneesForm,
+    TicketCreateForm,
+    TicketReviewersForm,
+    UpstreamRepositoryForm,
+)
+from .models import Ticket, TicketOutput, UpstreamRepository
 from .tasks import enqueue_dev_clones, enqueue_gitlab_fork, enqueue_merge_and_build_fork_main
 
 
@@ -20,7 +25,7 @@ TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
 @login_required
 def ticket_list_view(request):
     tickets = (
-        Ticket.objects.select_related("reporter")
+        Ticket.objects.select_related("reporter", "upstream_repo")
         .prefetch_related("assignees", "outputs")
         .all()
     )
@@ -48,7 +53,7 @@ def ticket_create_view(request):
 @login_required
 def ticket_detail_view(request, ticket_id: int):
     ticket = get_object_or_404(
-        Ticket.objects.select_related("reporter").prefetch_related(
+        Ticket.objects.select_related("reporter", "upstream_repo").prefetch_related(
             "assignees",
             "reviewers",
             "outputs",
@@ -273,3 +278,44 @@ def internal_fork_completed_view(request, ticket_id: int):
     ticket.base_commit_sha = payload.get("base_commit_sha", "")
     ticket.save(update_fields=["forked_project_id", "forked_url", "base_commit_sha"])
     return JsonResponse({"ok": True})
+
+
+@login_required
+def upstream_repo_list_view(request):
+    repos = UpstreamRepository.objects.all()
+    return render(request, "tickets/upstream_repo_list.html", {"repos": repos})
+
+
+@login_required
+@transaction.atomic
+def upstream_repo_create_view(request):
+    if request.method == "POST":
+        form = UpstreamRepositoryForm(request.POST)
+        if form.is_valid():
+            form.save()
+            return redirect("tickets:upstream_repo_list")
+    else:
+        form = UpstreamRepositoryForm()
+    return render(
+        request,
+        "tickets/upstream_repo_form.html",
+        {"form": form, "is_edit": False},
+    )
+
+
+@login_required
+@transaction.atomic
+def upstream_repo_edit_view(request, repo_id: int):
+    repo = get_object_or_404(UpstreamRepository, pk=repo_id)
+    if request.method == "POST":
+        form = UpstreamRepositoryForm(request.POST, instance=repo)
+        if form.is_valid():
+            form.save()
+            return redirect("tickets:upstream_repo_list")
+    else:
+        form = UpstreamRepositoryForm(instance=repo)
+    return render(
+        request,
+        "tickets/upstream_repo_form.html",
+        {"form": form, "repo": repo, "is_edit": True},
+    )

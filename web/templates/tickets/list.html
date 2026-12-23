@@ -6,17 +6,20 @@
 </head>
 <body>
   <h1>チケット一覧</h1>
-  <p><a href="{% url 'tickets:create' %}">新規チケット作成</a></p>
+  <p>
+    <a href="{% url 'tickets:create' %}">新規チケット作成</a> /
+    <a href="{% url 'tickets:upstream_repo_list' %}">本流リポジトリ管理</a>
+  </p>
   <table border="1" cellpadding="6" cellspacing="0">
     <thead>
       <tr>
         <th>ID</th>
         <th>状態</th>
         <th>期日</th>
+        <th>本流リポジトリ</th>
         <th>件名</th>
         <th>起票者</th>
         <th>担当者</th>
-        <th>Fork元</th>
         <th>Fork先グループ</th>
         <th>Fork結果URL</th>
         <th>Output</th>
@@ -38,6 +41,11 @@
             未設定
           {% endif %}
         </td>
+        <td>
+          <a href="{{ ticket.upstream_repo.gitlab_url }}" target="_blank" rel="noopener">
+            {{ ticket.upstream_repo.name }}
+          </a>
+        </td>
         <td><a href="{% url 'tickets:detail' ticket.id %}">{{ ticket.title }}</a></td>
         <td>{{ ticket.reporter.username }}</td>
         <td>
@@ -47,13 +55,6 @@
             未割当
           {% endfor %}
           (<a href="{% url 'tickets:assignees_edit' ticket.id %}">編集</a>)
-        </td>
-        <td>
-          {% if ticket.source_project_url %}
-            <a href="{{ ticket.source_project_url }}" target="_blank" rel="noopener">ID: {{ ticket.source_project_id }}</a>
-          {% else %}
-            ID: {{ ticket.source_project_id }}
-          {% endif %}
         </td>
         <td>{{ ticket.target_namespace }}</td>
         <td>
@@ -76,7 +77,7 @@
       </tr>
       {% empty %}
       <tr>
-        <td colspan="7">チケットはまだありません。</td>
+        <td colspan="10">チケットはまだありません。</td>
       </tr>
       {% endfor %}
     </tbody>

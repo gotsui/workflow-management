@@ -32,4 +32,19 @@ urlpatterns = [
         views.internal_fork_completed_view,
         name="internal_fork_completed",
     ),
+    path(
+        "upstream-repos/",
+        views.upstream_repo_list_view,
+        name="upstream_repo_list",
+    ),
+    path(
+        "upstream-repos/create/",
+        views.upstream_repo_create_view,
+        name="upstream_repo_create",
+    ),
+    path(
+        "upstream-repos/<int:repo_id>/edit/",
+        views.upstream_repo_edit_view,
+        name="upstream_repo_edit",
+    ),
 ]

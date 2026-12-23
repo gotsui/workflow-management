@@ -13,7 +13,7 @@ def enqueue_gitlab_fork(ticket: Ticket) -> None:
     )
     payload = {
         "ticket_id": ticket.id,
-        "source_project": str(ticket.source_project_id),
+        "source_project": str(ticket.upstream_repo.gitlab_project_id),
         "target_namespace": ticket.target_namespace.strip().strip("/"),
         "target_path": f"ticket-{ticket.id}",
         "assignees": assignee_usernames,
@@ -55,7 +55,7 @@ def enqueue_create_upstream_mr(ticket) -> None:
             "create_upstream_mr",
             kwargs={
                 "ticket_id": ticket.id,
-                "source_project_id": ticket.source_project_id,
+                "source_project_id": ticket.upstream_repo.gitlab_project_id,
                 "fork_project_id": fork_target,
                 "target_branch": "develop",
             },

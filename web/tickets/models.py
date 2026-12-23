@@ -2,6 +2,34 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+
+class UpstreamRepository(models.Model):
+    name = models.CharField("リポジトリ表示名", max_length=100)
+    gitlab_url = models.URLField(
+        "GitLab URL",
+        help_text="例: http://localhost:40080/gitlab/root/ticket-system",
+    )
+    gitlab_project_id = models.PositiveIntegerField(
+        "GitLab Project ID",
+        unique=True,
+        help_text="GitLabプロジェクト画面の Project ID（例: 1）",
+    )
+    default_target_namespace = models.CharField(
+        "既定のFork先グループ",
+        max_length=255,
+        blank=True,
+        help_text="例: fork-group（空欄の場合はチケット作成時に手入力）",
+    )
+
+    class Meta:
+        verbose_name = "本流リポジトリ"
+        verbose_name_plural = "本流リポジトリ"
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return f"{self.name} (ID: {self.gitlab_project_id})"
+
+
 class Ticket(models.Model):
     STATUS_CHOICES = [
         ("in_progress", "対応中"),
@@ -11,21 +39,23 @@ class Ticket(models.Model):
     title = models.CharField("件名", max_length=200)
     description = models.TextField("内容", blank=True)
     due_date = models.DateField("期日", null=True, blank=True)
-    source_project_url = models.URLField(
-        "Fork元URL",
-        blank=True,
-        help_text="例: http://localhost:40080/gitlab/root/ticket-system",
+    status = models.CharField(
+        "チケット状態",
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="in_progress",
     )
-    source_project_id = models.PositiveIntegerField(
-        "Fork元プロジェクトID",
-        help_text="GitLabプロジェクト画面の Project ID（例: 1）",
+    upstream_repo = models.ForeignKey(
+        UpstreamRepository,
+        on_delete=models.PROTECT,
+        related_name="tickets",
+        verbose_name="本流リポジトリ",
     )
-    forked_url = models.URLField("Fork先URL", blank=True)
     target_namespace = models.CharField(
         "Fork先ネームスペース",
         max_length=255,
-        help_text="例: dev-team または e00101",
     )
+    forked_url = models.URLField("Fork先URL", blank=True)
     forked_project_id = models.PositiveIntegerField(
         "Fork先プロジェクトID",
         null=True,
@@ -43,12 +73,6 @@ class Ticket(models.Model):
         blank=True,
         related_name="reviewing_tickets",
         verbose_name="確認者",
-    )
-    status = models.CharField(
-        "チケット状態",
-        max_length=20,
-        choices=STATUS_CHOICES,
-        default="in_progress",
     )
     reporter = models.ForeignKey(
         settings.AUTH_USER_MODEL,
