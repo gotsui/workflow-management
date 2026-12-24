@@ -2,6 +2,7 @@ import hmac
 import json
 import os
 import re
+from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import HttpResponseForbidden, JsonResponse
@@ -37,7 +38,8 @@ TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
 @login_required
 def ticket_list_view(request):
     tickets = (
-        Ticket.objects.select_related("reporter", "upstream_repo")
+        Ticket.objects.filter(parent__isnull=True)
+        .select_related("reporter", "upstream_repo", "template")
         .prefetch_related("assignees", "outputs")
         .all()
     )
@@ -47,25 +49,93 @@ def ticket_list_view(request):
 @login_required
 @transaction.atomic
 def ticket_create_view(request):
+    User = get_user_model()
+    users = list(User.objects.filter(is_active=True).order_by("username"))
+    templates = list(ProcessTemplate.objects.prefetch_related("phases").all())
+
+    # テンプレート別の工程定義（HTML描画＆JS切り替え用）
+    template_phases_map = {
+        tpl.id: [
+            {
+                "id": p.id,
+                "order": p.order,
+                "name": p.get_phase_type_display(),
+            }
+            for p in tpl.phases.all()
+        ]
+        for tpl in templates
+    }
+
     if request.method == "POST":
         form = TicketCreateForm(request.POST)
         if form.is_valid():
             ticket = form.save(commit=False)
+            ticket.ticket_type = "project"
             ticket.reporter = request.user
             ticket.save()
             form.save_m2m()
+
+            selected_tpl = ticket.template
+            if selected_tpl:
+                all_phase_assignees = set(ticket.assignees.all())
+                all_phase_reviewers = set(ticket.reviewers.all())
+
+                for idx, tpl_phase in enumerate(selected_tpl.phases.all()):
+                    prefix = f"phase_{tpl_phase.id}_"
+                    assignee_id = request.POST.get(f"{prefix}assignee") or None
+                    reviewer_id = request.POST.get(f"{prefix}reviewer") or None
+                    phase_due = request.POST.get(f"{prefix}due_date") or None
+
+                    child = Ticket.objects.create(
+                        ticket_type="phase",
+                        parent=ticket,
+                        template=selected_tpl,
+                        template_phase=tpl_phase,
+                        title=f"[{tpl_phase.get_phase_type_display()}] {ticket.title}",
+                        due_date=phase_due,
+                        status="in_progress" if idx == 0 else "not_started",
+                        reporter=request.user,
+                    )
+                    if assignee_id:
+                        u_ass = User.objects.filter(pk=assignee_id).first()
+                        if u_ass:
+                            child.assignees.add(u_ass)
+                            all_phase_assignees.add(u_ass)
+                    if reviewer_id:
+                        u_rev = User.objects.filter(pk=reviewer_id).first()
+                        if u_rev:
+                            child.reviewers.add(u_rev)
+                            all_phase_reviewers.add(u_rev)
+
+                # 各工程の担当者・確認者を親案件にも集約（dev-server clone＆確認者権限に連動）
+                if all_phase_assignees:
+                    ticket.assignees.set(all_phase_assignees)
+                if all_phase_reviewers:
+                    ticket.reviewers.set(all_phase_reviewers)
+
             enqueue_gitlab_fork(ticket)
-            return redirect("tickets:list")
+            return redirect("tickets:detail", ticket_id=ticket.id)
     else:
         form = TicketCreateForm()
 
-    return render(request, "tickets/create.html", {"form": form})
+    return render(
+        request,
+        "tickets/create.html",
+        {
+            "form": form,
+            "templates": templates,
+            "template_phases_map": template_phases_map,
+            "users": users,
+        },
+    )
 
 
 @login_required
 def ticket_detail_view(request, ticket_id: int):
     ticket = get_object_or_404(
-        Ticket.objects.select_related("reporter", "upstream_repo").prefetch_related(
+        Ticket.objects.select_related(
+            "reporter", "upstream_repo", "template", "template_phase", "parent"
+        ).prefetch_related(
             "assignees",
             "reviewers",
             "outputs",
@@ -74,6 +144,21 @@ def ticket_detail_view(request, ticket_id: int):
     )
     outputs = ticket.outputs.order_by("id")
     is_reviewer = ticket.reviewers.filter(pk=request.user.pk).exists()
+
+    # 子工程チケット（order順）
+    phase_tickets = (
+        ticket.children.filter(ticket_type="phase")
+        .select_related("template_phase__reject_to_phase")
+        .prefetch_related("assignees", "reviewers", "children")
+        .order_by("template_phase__order", "id")
+    )
+    # 工程チケット直下の作業チケット
+    sub_tasks = (
+        ticket.children.filter(ticket_type="task")
+        .prefetch_related("assignees", "reviewers")
+        .order_by("id")
+    )
+
     return render(
         request,
         "tickets/detail.html",
@@ -81,8 +166,115 @@ def ticket_detail_view(request, ticket_id: int):
             "ticket": ticket,
             "outputs": outputs,
             "is_reviewer": is_reviewer,
+            "phase_tickets": phase_tickets,
+            "sub_tasks": sub_tasks,
         },
     )
+
+@login_required
+@require_POST
+@transaction.atomic
+def phase_submit_approval_view(request, phase_ticket_id: int):
+    phase_ticket = get_object_or_404(
+        Ticket.objects.select_for_update(),
+        pk=phase_ticket_id,
+        ticket_type__in=("phase", "task"),
+        status__in=("in_progress", "rejected"),
+    )
+    phase_ticket.status = "pending_approval"
+    phase_ticket.save(update_fields=["status"])
+    return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
+
+@login_required
+@require_POST
+@transaction.atomic
+def phase_approve_view(request, phase_ticket_id: int):
+    phase_ticket = get_object_or_404(
+        Ticket.objects.select_for_update().select_related("parent", "template_phase"),
+        pk=phase_ticket_id,
+        ticket_type__in=("phase", "task"),
+        status="pending_approval",
+    )
+    is_phase_reviewer = phase_ticket.reviewers.filter(pk=request.user.pk).exists()
+    is_root_reviewer = phase_ticket.root_ticket.reviewers.filter(pk=request.user.pk).exists()
+    if not (is_phase_reviewer or is_root_reviewer):
+        return HttpResponseForbidden("この工程の確認者ではありません。")
+
+    phase_ticket.status = "completed"
+    phase_ticket.save(update_fields=["status"])
+
+    # 工程チケットの場合、次の順序の工程を「対応中」に進める（全完了なら親も完了）
+    if phase_ticket.ticket_type == "phase" and phase_ticket.parent:
+        siblings = list(
+            Ticket.objects.select_for_update()
+            .filter(parent=phase_ticket.parent, ticket_type="phase")
+            .select_related("template_phase")
+            .order_by("template_phase__order", "id")
+        )
+        next_started = False
+        for sib in siblings:
+            if sib.status == "not_started":
+                sib.status = "in_progress"
+                sib.save(update_fields=["status"])
+                next_started = True
+                break
+
+        if not next_started and all(s.status == "completed" for s in siblings):
+            parent = phase_ticket.parent
+            parent.status = "completed"
+            parent.save(update_fields=["status"])
+
+    return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
+
+@login_required
+@require_POST
+@transaction.atomic
+def phase_reject_view(request, phase_ticket_id: int):
+    phase_ticket = get_object_or_404(
+        Ticket.objects.select_for_update().select_related(
+            "parent", "template_phase__reject_to_phase"
+        ),
+        pk=phase_ticket_id,
+        ticket_type="phase",
+        status="pending_approval",
+    )
+    is_phase_reviewer = phase_ticket.reviewers.filter(pk=request.user.pk).exists()
+    is_root_reviewer = phase_ticket.root_ticket.reviewers.filter(pk=request.user.pk).exists()
+    if not (is_phase_reviewer or is_root_reviewer):
+        return HttpResponseForbidden("この工程の確認者ではありません。")
+
+    reject_target_tpl = (
+        phase_ticket.template_phase.reject_to_phase
+        if phase_ticket.template_phase
+        else None
+    )
+
+    # テンプレートに差し戻し先が設定されている場合、その工程までまとめて巻き戻す
+    if reject_target_tpl and phase_ticket.parent:
+        target_order = reject_target_tpl.order
+        current_order = phase_ticket.template_phase.order
+        siblings = (
+            Ticket.objects.select_for_update()
+            .filter(parent=phase_ticket.parent, ticket_type="phase")
+            .select_related("template_phase")
+        )
+        for sib in siblings:
+            if not sib.template_phase:
+                continue
+            ord_val = sib.template_phase.order
+            if ord_val == target_order:
+                sib.status = "rejected"
+                sib.save(update_fields=["status"])
+            elif target_order < ord_val <= current_order:
+                sib.status = "not_started"
+                sib.save(update_fields=["status"])
+    else:
+        # 差し戻し先未設定の場合は自工程のみ差し戻し
+        phase_ticket.status = "rejected"
+        phase_ticket.save(update_fields=["status"])
+
+    return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
+
 
 
 @login_required

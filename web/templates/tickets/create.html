@@ -2,15 +2,95 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <title>チケット作成</title>
+  <title>新規案件チケット作成</title>
 </head>
 <body>
-  <h1>チケット作成</h1>
+  <h1>新規案件チケット作成</h1>
+
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
-    <button type="submit">作成してForkを実行</button>
+
+    <div id="phase-schedule-section" style="margin-top: 20px; display: none;">
+      <h2>工程別スケジュール・担当設定</h2>
+      <p>選択した工程テンプレートの各工程について、担当者・確認者・期日を設定してください。</p>
+
+      {% for tpl in templates %}
+      <div class="tpl-phases-block" data-template-id="{{ tpl.id }}" style="display: none;">
+        <table border="1" cellpadding="6" cellspacing="0">
+          <thead>
+            <tr>
+              <th>順序</th>
+              <th>工程</th>
+              <th>担当者</th>
+              <th>確認者</th>
+              <th>期日</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for phase in tpl.phases.all %}
+            <tr>
+              <td>{{ phase.order }}</td>
+              <td><strong>{{ phase.get_phase_type_display }}</strong></td>
+              <td>
+                <select name="phase_{{ phase.id }}_assignee" disabled>
+                  <option value="">--- 未割当 ---</option>
+                  {% for u in users %}
+                    <option value="{{ u.id }}">{{ u.username }}</option>
+                  {% endfor %}
+                </select>
+              </td>
+              <td>
+                <select name="phase_{{ phase.id }}_reviewer" disabled>
+                  <option value="">--- 未設定 ---</option>
+                  {% for u in users %}
+                    <option value="{{ u.id }}">{{ u.username }}</option>
+                  {% endfor %}
+                </select>
+              </td>
+              <td>
+                <input type="date" name="phase_{{ phase.id }}_due_date" disabled>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endfor %}
+    </div>
+
+    <p style="margin-top: 20px;">
+      <button type="submit">登録する</button>
+    </p>
   </form>
+
   <p><a href="{% url 'tickets:list' %}">一覧へ戻る</a></p>
+
+  <script>
+    (function () {
+      const tplSelect = document.getElementById("id_template");
+      const section = document.getElementById("phase-schedule-section");
+      const blocks = document.querySelectorAll(".tpl-phases-block");
+
+      function updatePhaseTable() {
+        const selectedId = tplSelect.value;
+        let hasVisible = false;
+
+        blocks.forEach((block) => {
+          const isMatch = block.dataset.templateId === selectedId;
+          block.style.display = isMatch ? "block" : "none";
+          block.querySelectorAll("select, input").forEach((el) => {
+            el.disabled = !isMatch;
+          });
+          if (isMatch) hasVisible = true;
+        });
+
+        section.style.display = hasVisible ? "block" : "none";
+      }
+
+      tplSelect.addEventListener("change", updatePhaseTable);
+      updatePhaseTable();
+    })();
+  </script>
 </body>
 </html>

@@ -9,6 +9,12 @@ class TicketCreateForm(forms.ModelForm):
         label="本流リポジトリ",
         empty_label="--- 本流リポジトリを選択してください ---",
     )
+    template = forms.ModelChoiceField(
+        queryset=ProcessTemplate.objects.all(),
+        label="工程テンプレート",
+        required=False,
+        empty_label="--- 工程テンプレートなし（単発チケット） ---",
+    )
 
     class Meta:
         model = Ticket
@@ -16,6 +22,7 @@ class TicketCreateForm(forms.ModelForm):
             "title",
             "description",
             "due_date",
+            "template",
             "upstream_repo",
             "target_namespace",
             "assignees",

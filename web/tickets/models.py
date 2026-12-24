@@ -96,11 +96,49 @@ class ProcessTemplatePhase(models.Model):
 
 
 class Ticket(models.Model):
+    TICKET_TYPE_CHOICES = [
+        ("project", "案件"),
+        ("phase", "工程"),
+        ("task", "作業"),
+    ]
     STATUS_CHOICES = [
+        ("not_started", "未着手"),
         ("in_progress", "対応中"),
+        ("pending_approval", "確認待ち"),
+        ("rejected", "差し戻し"),
         ("completed", "完了"),
     ]
-
+ 
+    ticket_type = models.CharField(
+        "チケット種別",
+        max_length=20,
+        choices=TICKET_TYPE_CHOICES,
+        default="project",
+    )
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="children",
+        verbose_name="親チケット",
+    )
+    template = models.ForeignKey(
+        ProcessTemplate,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="tickets",
+        verbose_name="適用工程テンプレート",
+    )
+    template_phase = models.ForeignKey(
+        ProcessTemplatePhase,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="tickets",
+        verbose_name="対応テンプレート工程",
+    )
     title = models.CharField("件名", max_length=200)
     description = models.TextField("内容", blank=True)
     due_date = models.DateField("期日", null=True, blank=True)
@@ -113,12 +151,15 @@ class Ticket(models.Model):
     upstream_repo = models.ForeignKey(
         UpstreamRepository,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="tickets",
         verbose_name="本流リポジトリ",
     )
     target_namespace = models.CharField(
         "Fork先ネームスペース",
         max_length=255,
+        blank=True,
     )
     forked_url = models.URLField("Fork先URL", blank=True)
     forked_project_id = models.PositiveIntegerField(
@@ -155,6 +196,13 @@ class Ticket(models.Model):
         if not self.due_date or self.status == "completed":
             return False
         return self.due_date < timezone.localdate()
+
+    @property
+    def root_ticket(self) -> "Ticket":
+        curr = self
+        while curr.parent is not None:
+            curr = curr.parent
+        return curr
 
 
 class TicketOutput(models.Model):

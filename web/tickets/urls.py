@@ -62,4 +62,19 @@ urlpatterns = [
         views.process_template_edit_view,
         name="process_template_edit",
     ),
+    path(
+        "phases/<int:phase_ticket_id>/submit/",
+        views.phase_submit_approval_view,
+        name="phase_submit_approval",
+    ),
+    path(
+        "phases/<int:phase_ticket_id>/approve/",
+        views.phase_approve_view,
+        name="phase_approve",
+    ),
+    path(
+        "phases/<int:phase_ticket_id>/reject/",
+        views.phase_reject_view,
+        name="phase_reject",
+    ),
 ]

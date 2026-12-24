@@ -6,35 +6,50 @@
 </head>
 <body>
   <h1>#{{ ticket.id }} {{ ticket.title }}</h1>
+
+  {% if ticket.parent %}
+    <p>
+      親チケット:
+      <a href="{% url 'tickets:detail' ticket.parent.id %}">#{{ ticket.parent.id }} {{ ticket.parent.title }}</a>
+    </p>
+  {% endif %}
+
   {% if ticket.is_overdue %}
     <p style="color: #d00; font-weight: bold; border: 1px solid #d00; padding: 8px;">
       警告: このチケットは期日（{{ ticket.due_date|date:"Y-m-d" }}）を過ぎています。
     </p>
   {% endif %}
+
   <p>
     状態: {{ ticket.get_status_display }} /
     期日: {% if ticket.due_date %}{{ ticket.due_date|date:"Y-m-d" }}{% else %}未設定{% endif %}
   </p>
+
+  {% if ticket.root_ticket.upstream_repo %}
   <p>
     本流リポジトリ:
-    <a href="{{ ticket.upstream_repo.gitlab_url }}" target="_blank" rel="noopener">{{ ticket.upstream_repo.name }}</a>
+    <a href="{{ ticket.root_ticket.upstream_repo.gitlab_url }}" target="_blank" rel="noopener">{{ ticket.root_ticket.upstream_repo.name }}</a>
   </p>
+  {% endif %}
+
   <p>
     Fork先:
-    {% if ticket.forked_url %}
-      <a href="{{ ticket.forked_url }}" target="_blank" rel="noopener">{{ ticket.forked_url }}</a>
+    {% if ticket.root_ticket.forked_url %}
+      <a href="{{ ticket.root_ticket.forked_url }}" target="_blank" rel="noopener">{{ ticket.root_ticket.forked_url }}</a>
     {% else %}
       処理待ち
     {% endif %}
     / 改修前SHA:
-    {% if ticket.base_commit_sha %}
-      <code title="{{ ticket.base_commit_sha }}">{{ ticket.base_commit_sha|slice:":8" }}</code>
+    {% if ticket.root_ticket.base_commit_sha %}
+      <code title="{{ ticket.root_ticket.base_commit_sha }}">{{ ticket.root_ticket.base_commit_sha|slice:":8" }}</code>
     {% else %}
       -
     {% endif %}
   </p>
-  <p>起票者: {{ ticket.reporter.username }} / Fork先グループ: {{ ticket.target_namespace }}</p>
+
+  <p>起票者: {{ ticket.reporter.username }} / Fork先グループ: {{ ticket.root_ticket.target_namespace }}</p>
   <p>{{ ticket.description|linebreaksbr }}</p>
+
   <p>
     確認者:
     {% for reviewer in ticket.reviewers.all %}
@@ -44,6 +59,88 @@
     {% endfor %}
     (<a href="{% url 'tickets:reviewers_edit' ticket.id %}">編集</a>)
   </p>
+
+  {% if phase_tickets %}
+  <h2>V字工程 進行状況（テンプレート: {{ ticket.template.name }}）</h2>
+  <table border="1" cellpadding="6" cellspacing="0">
+    <thead>
+      <tr>
+        <th>順序</th>
+        <th>工程</th>
+        <th>状態</th>
+        <th>担当者</th>
+        <th>確認者</th>
+        <th>期日</th>
+        <th>差し戻し先</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for pt in phase_tickets %}
+      <tr>
+        <td>{{ pt.template_phase.order }}</td>
+        <td>
+          <a href="{% url 'tickets:detail' pt.id %}">
+            <strong>{{ pt.template_phase.get_phase_type_display }}</strong>
+          </a>
+        </td>
+        <td>
+          {% if pt.status == "rejected" %}
+            <span style="color: #d00; font-weight: bold;">{{ pt.get_status_display }}</span>
+          {% elif pt.status == "completed" %}
+            <span style="color: #080; font-weight: bold;">{{ pt.get_status_display }}</span>
+          {% else %}
+            {{ pt.get_status_display }}
+          {% endif %}
+        </td>
+        <td>
+          {% for u in pt.assignees.all %}{{ u.username }}{% if not forloop.last %}, {% endif %}{% empty %}未割当{% endfor %}
+        </td>
+        <td>
+          {% for u in pt.reviewers.all %}{{ u.username }}{% if not forloop.last %}, {% endif %}{% empty %}未設定{% endfor %}
+        </td>
+        <td>
+          {% if pt.due_date %}
+            {% if pt.is_overdue %}
+              <span style="color: #d00; font-weight: bold;">{{ pt.due_date|date:"Y-m-d" }}（超過）</span>
+            {% else %}
+              {{ pt.due_date|date:"Y-m-d" }}
+            {% endif %}
+          {% else %}
+            未設定
+          {% endif %}
+        </td>
+        <td>
+          {% if pt.template_phase.reject_to_phase %}
+            {{ pt.template_phase.reject_to_phase.order }}. {{ pt.template_phase.reject_to_phase.get_phase_type_display }}
+          {% else %}
+            -
+          {% endif %}
+        </td>
+        <td>
+          {% if pt.status == "in_progress" or pt.status == "rejected" %}
+            <form method="post" action="{% url 'tickets:phase_submit_approval' pt.id %}" style="display:inline;">
+              {% csrf_token %}
+              <button type="submit">完了申請</button>
+            </form>
+          {% elif pt.status == "pending_approval" %}
+            <form method="post" action="{% url 'tickets:phase_approve' pt.id %}" style="display:inline;">
+              {% csrf_token %}
+              <button type="submit">承認</button>
+            </form>
+            <form method="post" action="{% url 'tickets:phase_reject' pt.id %}" style="display:inline; margin-left:4px;">
+              {% csrf_token %}
+              <button type="submit" style="color:#d00;">差し戻し</button>
+            </form>
+          {% else %}
+            -
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
 
   <h2>登録済み Output</h2>
   <table border="1" cellpadding="6" cellspacing="0">
@@ -72,16 +169,16 @@
             -
           {% endif %}
         </td>
-         <td>
-           {% if output.head_commit_sha %}
-             <code title="{{ output.head_commit_sha }}">{{ output.head_commit_sha|slice:":8" }}</code>
-            {% if ticket.forked_url and ticket.base_commit_sha %}
-              （<a href="{{ ticket.forked_url }}/-/compare/{{ ticket.base_commit_sha }}...{{ output.head_commit_sha }}" target="_blank" rel="noopener">差分比較</a>）
+        <td>
+          {% if output.head_commit_sha %}
+            <code title="{{ output.head_commit_sha }}">{{ output.head_commit_sha|slice:":8" }}</code>
+            {% if ticket.root_ticket.forked_url and ticket.root_ticket.base_commit_sha %}
+              （<a href="{{ ticket.root_ticket.forked_url }}/-/compare/{{ ticket.root_ticket.base_commit_sha }}...{{ output.head_commit_sha }}" target="_blank" rel="noopener">差分比較</a>）
             {% endif %}
-           {% else %}
-             -
-           {% endif %}
-         </td>
+          {% else %}
+            -
+          {% endif %}
+        </td>
         <td>
           {% if output.approved_by %}
             {{ output.approved_by.username }}
