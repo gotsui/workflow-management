@@ -175,6 +175,7 @@ def ticket_detail_view(request, ticket_id: int):
         },
     )
 
+
 @login_required
 @require_POST
 @transaction.atomic
@@ -189,12 +190,13 @@ def phase_submit_approval_view(request, phase_ticket_id: int):
     phase_ticket.save(update_fields=["status"])
     return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
 
+
 @login_required
 @require_POST
 @transaction.atomic
 def phase_approve_view(request, phase_ticket_id: int):
     phase_ticket = get_object_or_404(
-        Ticket.objects.select_for_update().select_related("parent", "template_phase"),
+        Ticket.objects.select_for_update(of=("self",)).select_related("parent", "template_phase"),
         pk=phase_ticket_id,
         ticket_type__in=("phase", "task"),
         status="pending_approval",
@@ -210,7 +212,7 @@ def phase_approve_view(request, phase_ticket_id: int):
     # 工程チケットの場合、次の順序の工程を「対応中」に進める（全完了なら親も完了）
     if phase_ticket.ticket_type == "phase" and phase_ticket.parent:
         siblings = list(
-            Ticket.objects.select_for_update()
+            Ticket.objects.select_for_update(of=("self",))
             .filter(parent=phase_ticket.parent, ticket_type="phase")
             .select_related("template_phase")
             .order_by("template_phase__order", "id")
@@ -230,12 +232,13 @@ def phase_approve_view(request, phase_ticket_id: int):
 
     return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
 
+
 @login_required
 @require_POST
 @transaction.atomic
 def phase_reject_view(request, phase_ticket_id: int):
     phase_ticket = get_object_or_404(
-        Ticket.objects.select_for_update().select_related(
+        Ticket.objects.select_for_update(of=("self",)).select_related(
             "parent", "template_phase__reject_to_phase"
         ),
         pk=phase_ticket_id,
@@ -258,7 +261,7 @@ def phase_reject_view(request, phase_ticket_id: int):
         target_order = reject_target_tpl.order
         current_order = phase_ticket.template_phase.order
         siblings = (
-            Ticket.objects.select_for_update()
+            Ticket.objects.select_for_update(of=("self",))
             .filter(parent=phase_ticket.parent, ticket_type="phase")
             .select_related("template_phase")
         )
