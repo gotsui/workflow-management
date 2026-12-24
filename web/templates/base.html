@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}チケット管理システム{% endblock %}</title>
+  <style>
+    body { font-family: sans-serif; margin: 0; padding: 0; }
+    header { background: #2c3e50; color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; }
+    header a { color: #fff; text-decoration: none; margin-right: 15px; }
+    header a:hover { text-decoration: underline; }
+    .admin-nav { background: #34495e; padding: 6px 20px; font-size: 0.9em; }
+    .admin-nav span { color: #f1c40f; font-weight: bold; margin-right: 10px; }
+    .admin-nav a { color: #ecf0f1; text-decoration: none; margin-right: 15px; }
+    .admin-nav a:hover { text-decoration: underline; }
+    main { padding: 20px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>チケット管理</strong> |
+      <a href="{% url 'tickets:list' %}">案件一覧</a>
+    </div>
+    <div>
+      <span>ログイン: {{ user.username }}</span>
+      {% if user.is_staff %}
+        | <a href="/admin/" target="_blank">Django管理画面</a>
+      {% endif %}
+      |
+      <form method="post" action="{% url 'accounts:logout' %}" style="display: inline; margin: 0;">
+        {% csrf_token %}
+        <button type="submit" style="background: none; border: none; color: #f39c12; cursor: pointer; font-size: inherit; text-decoration: underline; padding: 0;">
+          ログアウト
+        </button>
+      </form>
+    </div>
+  </header>
+
+  {% if user.is_staff %}
+  <nav class="admin-nav">
+    <span>[管理者メニュー]</span>
+    <a href="{% url 'tickets:create' %}">新規案件作成</a>
+    <a href="{% url 'tickets:upstream_repo_list' %}">本流リポジトリ管理</a>
+    <a href="{% url 'tickets:process_template_list' %}">工程テンプレート管理</a>
+    <a href="{% url 'accounts:signup' %}">ユーザー登録</a>
+  </nav>
+  {% endif %}
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

@@ -1,10 +1,9 @@
 <!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <title>チケット #{{ ticket.id }} - {{ ticket.title }}</title>
-</head>
-<body>
+{% extends "base.html" %}
+
+{% block title %}案件一覧 - チケット管理{% endblock %}
+
+{% block content %}
   <h1>#{{ ticket.id }} {{ ticket.title }}</h1>
 
   {% if ticket.parent %}
@@ -206,5 +205,4 @@
   </table>
 
   <p><a href="{% url 'tickets:list' %}">一覧へ戻る</a></p>
-</body>
-</html>
+{% endblock %}

@@ -1,10 +1,8 @@
-<!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <title>確認者の編集 - #{{ ticket.id }}</title>
-</head>
-<body>
+{% extends "base.html" %}
+
+{% block title %}案件一覧 - チケット管理{% endblock %}
+
+{% block content %}
   <h1>確認者の編集（#{{ ticket.id }} {{ ticket.title }}）</h1>
   <form method="post">
     {% csrf_token %}
@@ -12,5 +10,4 @@
     <button type="submit">保存する</button>
   </form>
   <p><a href="{% url 'tickets:detail' ticket.id %}">詳細へ戻る</a></p>
-</body>
-</html>
+{% endblock %}

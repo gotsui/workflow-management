@@ -1,10 +1,8 @@
-<!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <title>本流リポジトリ一覧</title>
-</head>
-<body>
+{% extends "base.html" %}
+
+{% block title %}案件一覧 - チケット管理{% endblock %}
+
+{% block content %}
   <h1>本流リポジトリ一覧</h1>
   <p>
     <a href="{% url 'tickets:upstream_repo_create' %}">新規本流リポジトリ登録</a> /
@@ -38,5 +36,4 @@
       {% endfor %}
     </tbody>
   </table>
-</body>
-</html>
+{% endblock %}

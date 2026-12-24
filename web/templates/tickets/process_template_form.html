@@ -1,10 +1,8 @@
-<!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <title>{% if is_edit %}工程テンプレート編集{% else %}新規工程テンプレート作成{% endif %}</title>
-</head>
-<body>
+{% extends "base.html" %}
+
+{% block title %}案件一覧 - チケット管理{% endblock %}
+
+{% block content %}
   <h1>{% if is_edit %}工程テンプレート編集（{{ template.name }}）{% else %}新規工程テンプレート作成{% endif %}</h1>
 
   <form method="post">
@@ -58,5 +56,4 @@
   </form>
 
   <p><a href="{% url 'tickets:process_template_list' %}">工程テンプレート一覧へ戻る</a></p>
-</body>
-</html>
+{% endblock %}

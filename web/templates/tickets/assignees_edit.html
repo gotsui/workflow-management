@@ -1,10 +1,8 @@
-<!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <title>担当者の編集 - #{{ ticket.id }}</title>
-</head>
-<body>
+{% extends "base.html" %}
+
+{% block title %}案件一覧 - チケット管理{% endblock %}
+
+{% block content %}
   <h1>担当者の編集（#{{ ticket.id }} {{ ticket.title }}）</h1>
   <p>新しくチェックを追加した担当者の開発ディレクトリにだけ clone を実行します。</p>
   <form method="post">
@@ -13,5 +11,4 @@
     <button type="submit">保存する</button>
   </form>
   <p><a href="{% url 'tickets:list' %}">一覧へ戻る</a></p>
-</body>
-</html>
+{% endblock %}

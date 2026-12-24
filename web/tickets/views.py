@@ -3,7 +3,7 @@ import json
 import os
 import re
 from django.contrib.auth import get_user_model
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db import transaction
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -34,6 +34,9 @@ from .tasks import (
 
 TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
 
+# 管理者チェック用デコレータ
+staff_required = user_passes_test(lambda u: u.is_staff)
+
 
 @login_required
 def ticket_list_view(request):
@@ -47,6 +50,7 @@ def ticket_list_view(request):
 
 
 @login_required
+@staff_required
 @transaction.atomic
 def ticket_create_view(request):
     User = get_user_model()
@@ -276,7 +280,6 @@ def phase_reject_view(request, phase_ticket_id: int):
     return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
 
 
-
 @login_required
 @transaction.atomic
 def ticket_assignees_edit_view(request, ticket_id: int):
@@ -485,12 +488,14 @@ def internal_fork_completed_view(request, ticket_id: int):
 
 
 @login_required
+@staff_required
 def upstream_repo_list_view(request):
     repos = UpstreamRepository.objects.all()
     return render(request, "tickets/upstream_repo_list.html", {"repos": repos})
 
 
 @login_required
+@staff_required
 @transaction.atomic
 def upstream_repo_create_view(request):
     if request.method == "POST":
@@ -508,6 +513,7 @@ def upstream_repo_create_view(request):
 
 
 @login_required
+@staff_required
 @transaction.atomic
 def upstream_repo_edit_view(request, repo_id: int):
     repo = get_object_or_404(UpstreamRepository, pk=repo_id)
@@ -526,6 +532,7 @@ def upstream_repo_edit_view(request, repo_id: int):
 
 
 @login_required
+@staff_required
 def process_template_list_view(request):
     templates = ProcessTemplate.objects.prefetch_related("phases__reject_to_phase").all()
     return render(
@@ -562,6 +569,7 @@ def _save_template_with_phases(form, formset) -> ProcessTemplate:
 
 
 @login_required
+@staff_required
 @transaction.atomic
 def process_template_create_view(request):
     if request.method == "POST":
@@ -587,6 +595,7 @@ def process_template_create_view(request):
 
 
 @login_required
+@staff_required
 @transaction.atomic
 def process_template_edit_view(request, template_id: int):
     template = get_object_or_404(ProcessTemplate, pk=template_id)
