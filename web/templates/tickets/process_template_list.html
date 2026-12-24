@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>工程テンプレート一覧</title>
+</head>
+<body>
+  <h1>工程テンプレート一覧</h1>
+  <p>
+    <a href="{% url 'tickets:process_template_create' %}">新規テンプレート作成</a> /
+    <a href="{% url 'tickets:list' %}">チケット一覧へ戻る</a>
+  </p>
+
+  <table border="1" cellpadding="6" cellspacing="0">
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>テンプレート名</th>
+        <th>説明</th>
+        <th>工程構成（順序・工程名・差し戻し先）</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for tpl in templates %}
+      <tr>
+        <td>{{ tpl.id }}</td>
+        <td>{{ tpl.name }}</td>
+        <td>{{ tpl.description|linebreaksbr }}</td>
+        <td>
+          {% for phase in tpl.phases.all %}
+            <div>
+              {{ phase.order }}. <strong>{{ phase.get_phase_type_display }}</strong>
+              {% if phase.reject_to_phase %}
+                （差し戻し先: {{ phase.reject_to_phase.order }}. {{ phase.reject_to_phase.get_phase_type_display }}）
+              {% endif %}
+            </div>
+          {% empty %}
+            工程未登録
+          {% endfor %}
+        </td>
+        <td><a href="{% url 'tickets:process_template_edit' tpl.id %}">編集</a></td>
+      </tr>
+      {% empty %}
+      <tr>
+        <td colspan="5">工程テンプレートはまだ登録されていません。</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</body>
+</html>

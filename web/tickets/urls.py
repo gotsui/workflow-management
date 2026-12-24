@@ -47,4 +47,19 @@ urlpatterns = [
         views.upstream_repo_edit_view,
         name="upstream_repo_edit",
     ),
+    path(
+        "templates/",
+        views.process_template_list_view,
+        name="process_template_list",
+    ),
+    path(
+        "templates/create/",
+        views.process_template_create_view,
+        name="process_template_create",
+    ),
+    path(
+        "templates/<int:template_id>/edit/",
+        views.process_template_edit_view,
+        name="process_template_edit",
+    ),
 ]

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>{% if is_edit %}工程テンプレート編集{% else %}新規工程テンプレート作成{% endif %}</title>
+</head>
+<body>
+  <h1>{% if is_edit %}工程テンプレート編集（{{ template.name }}）{% else %}新規工程テンプレート作成{% endif %}</h1>
+
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+
+    <h2>工程ステップ設定</h2>
+    <p>不要な工程は「実施順序」と「工程」を空欄にするか、「削除」にチェックを入れて登録してください。</p>
+
+    {% if formset.non_form_errors %}
+      <div style="color: #d00; font-weight: bold;">{{ formset.non_form_errors }}</div>
+    {% endif %}
+
+    {{ formset.management_form }}
+    <table border="1" cellpadding="6" cellspacing="0">
+      <thead>
+        <tr>
+          <th>実施順序</th>
+          <th>工程</th>
+          <th>差し戻し先工程</th>
+          <th>削除</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for pform in formset %}
+        <tr>
+          <td>
+            {{ pform.id }}
+            {{ pform.order }}
+            {% if pform.order.errors %}<div style="color:#d00;">{{ pform.order.errors }}</div>{% endif %}
+          </td>
+          <td>
+            {{ pform.phase_type }}
+            {% if pform.phase_type.errors %}<div style="color:#d00;">{{ pform.phase_type.errors }}</div>{% endif %}
+          </td>
+          <td>
+            {{ pform.reject_to_type }}
+            {% if pform.reject_to_type.errors %}<div style="color:#d00;">{{ pform.reject_to_type.errors }}</div>{% endif %}
+          </td>
+          <td>
+            {% if pform.instance.pk %}{{ pform.DELETE }}{% else %}-{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <p style="margin-top: 16px;">
+      <button type="submit">{% if is_edit %}更新する{% else %}登録する{% endif %}</button>
+    </p>
+  </form>
+
+  <p><a href="{% url 'tickets:process_template_list' %}">工程テンプレート一覧へ戻る</a></p>
+</body>
+</html>

@@ -10,13 +10,25 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from .forms import (
+    ProcessTemplateForm,
+    ProcessTemplatePhaseFormSet,
     TicketAssigneesForm,
     TicketCreateForm,
     TicketReviewersForm,
     UpstreamRepositoryForm,
 )
-from .models import Ticket, TicketOutput, UpstreamRepository
-from .tasks import enqueue_dev_clones, enqueue_gitlab_fork, enqueue_merge_and_build_fork_main
+from .models import (
+    ProcessTemplate,
+    ProcessTemplatePhase,
+    Ticket,
+    TicketOutput,
+    UpstreamRepository,
+)
+from .tasks import (
+    enqueue_dev_clones,
+    enqueue_gitlab_fork,
+    enqueue_merge_and_build_fork_main,
+)
 
 
 TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
@@ -318,4 +330,86 @@ def upstream_repo_edit_view(request, repo_id: int):
         request,
         "tickets/upstream_repo_form.html",
         {"form": form, "repo": repo, "is_edit": True},
+    )
+
+
+@login_required
+def process_template_list_view(request):
+    templates = ProcessTemplate.objects.prefetch_related("phases__reject_to_phase").all()
+    return render(
+        request,
+        "tickets/process_template_list.html",
+        {"templates": templates},
+    )
+
+
+def _save_template_with_phases(form, formset) -> ProcessTemplate:
+    template = form.save()
+    formset.instance = template
+    formset.save()
+
+    # 保存済みの全工程を phase_type をキーにして辞書化
+    saved_phases = {
+        p.phase_type: p for p in ProcessTemplatePhase.objects.filter(template=template)
+    }
+
+    # 選択された reject_to_type に基づいて自己参照（reject_to_phase）を紐づけ
+    for phase_form in formset.forms:
+        if not phase_form.cleaned_data or phase_form.cleaned_data.get("DELETE"):
+            continue
+        ptype = phase_form.cleaned_data.get("phase_type")
+        reject_type = phase_form.cleaned_data.get("reject_to_type")
+        phase_obj = saved_phases.get(ptype)
+        if phase_obj:
+            target_phase = saved_phases.get(reject_type) if reject_type else None
+            if phase_obj.reject_to_phase != target_phase:
+                phase_obj.reject_to_phase = target_phase
+                phase_obj.save(update_fields=["reject_to_phase"])
+
+    return template
+
+
+@login_required
+@transaction.atomic
+def process_template_create_view(request):
+    if request.method == "POST":
+        form = ProcessTemplateForm(request.POST)
+        formset = ProcessTemplatePhaseFormSet(request.POST)
+        if form.is_valid() and formset.is_valid():
+            _save_template_with_phases(form, formset)
+            return redirect("tickets:process_template_list")
+    else:
+        form = ProcessTemplateForm()
+        # 初期表示としてV字の7工程を順番通りプリセット表示
+        initial_phases = [
+            {"order": i + 1, "phase_type": code}
+            for i, (code, _) in enumerate(ProcessTemplatePhase.PHASE_TYPE_CHOICES)
+        ]
+        formset = ProcessTemplatePhaseFormSet(initial=initial_phases)
+
+    return render(
+        request,
+        "tickets/process_template_form.html",
+        {"form": form, "formset": formset, "is_edit": False},
+    )
+
+
+@login_required
+@transaction.atomic
+def process_template_edit_view(request, template_id: int):
+    template = get_object_or_404(ProcessTemplate, pk=template_id)
+    if request.method == "POST":
+        form = ProcessTemplateForm(request.POST, instance=template)
+        formset = ProcessTemplatePhaseFormSet(request.POST, instance=template)
+        if form.is_valid() and formset.is_valid():
+            _save_template_with_phases(form, formset)
+            return redirect("tickets:process_template_list")
+    else:
+        form = ProcessTemplateForm(instance=template)
+        formset = ProcessTemplatePhaseFormSet(instance=template)
+
+    return render(
+        request,
+        "tickets/process_template_form.html",
+        {"form": form, "formset": formset, "template": template, "is_edit": True},
     )

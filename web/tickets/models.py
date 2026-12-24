@@ -30,6 +30,71 @@ class UpstreamRepository(models.Model):
         return f"{self.name} (ID: {self.gitlab_project_id})"
 
 
+class ProcessTemplate(models.Model):
+    name = models.CharField("テンプレート名", max_length=100, unique=True)
+    description = models.TextField("説明", blank=True)
+
+    class Meta:
+        verbose_name = "工程テンプレート"
+        verbose_name_plural = "工程テンプレート"
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class ProcessTemplatePhase(models.Model):
+    PHASE_TYPE_CHOICES = [
+        ("requirements", "要件定義"),
+        ("basic_design", "基本設計"),
+        ("detail_design", "詳細設計"),
+        ("coding", "製造"),
+        ("unit_test", "単体テスト"),
+        ("integration_test", "結合テスト"),
+        ("acceptance_test", "受入テスト"),
+    ]
+
+    template = models.ForeignKey(
+        ProcessTemplate,
+        on_delete=models.CASCADE,
+        related_name="phases",
+        verbose_name="工程テンプレート",
+    )
+    order = models.PositiveIntegerField("実施順序")
+    phase_type = models.CharField(
+        "工程",
+        max_length=20,
+        choices=PHASE_TYPE_CHOICES,
+    )
+    reject_to_phase = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="rejected_from_phases",
+        verbose_name="差し戻し先工程",
+        help_text="この工程でNGとなった場合に戻す工程（最初の工程は空欄）",
+    )
+
+    class Meta:
+        verbose_name = "テンプレート工程"
+        verbose_name_plural = "テンプレート工程"
+        ordering = ["template", "order"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["template", "order"],
+                name="uniq_template_phase_order",
+            ),
+            models.UniqueConstraint(
+                fields=["template", "phase_type"],
+                name="uniq_template_phase_type",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.template.name} - {self.order}. {self.get_phase_type_display()}"
+
+
 class Ticket(models.Model):
     STATUS_CHOICES = [
         ("in_progress", "対応中"),
