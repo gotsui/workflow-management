@@ -27,6 +27,3 @@ worker/project/env/
 .vscode/
 .idea/
 .DS_Store
-
-# 設計書
-docs/
