@@ -12,5 +12,4 @@ urlpatterns = [
     ),
     path("logout/", auth_views.LogoutView.as_view(), name="logout"),
     path('signup/', views.signup_view, name='signup'),
-    path('signup/done/', views.signup_done_view, name='signup_done'),
 ]

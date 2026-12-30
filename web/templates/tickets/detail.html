@@ -56,8 +56,27 @@
     {% empty %}
       未設定
     {% endfor %}
-    (<a href="{% url 'tickets:reviewers_edit' ticket.id %}">編集</a>)
   </p>
+
+  {% if user.is_staff %}
+  <details style="margin: 12px 0;">
+    <summary>案件メンバーを編集</summary>
+    <div style="display:flex; gap:24px; flex-wrap:wrap;">
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="update_assignees">
+        {{ assignees_form.as_p }}
+        <button type="submit">担当者を保存</button>
+      </form>
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="update_reviewers">
+        {{ reviewers_form.as_p }}
+        <button type="submit">確認者を保存</button>
+      </form>
+    </div>
+  </details>
+  {% endif %}
 
   {% if phase_tickets %}
   <h2>V字工程 進行状況（テンプレート: {{ ticket.template.name }}）</h2>
@@ -79,9 +98,7 @@
       <tr>
         <td>{{ pt.template_phase.order }}</td>
         <td>
-          <a href="{% url 'tickets:detail' pt.id %}">
-            <strong>{{ pt.template_phase.get_phase_type_display }}</strong>
-          </a>
+          <strong>{{ pt.template_phase.get_phase_type_display }}</strong>
         </td>
         <td>
           {% if pt.status == "rejected" %}
@@ -120,26 +137,94 @@
           {% if pt.status == "in_progress" or pt.status == "rejected" %}
             <form method="post" action="{% url 'tickets:phase_submit_approval' pt.id %}" style="display:inline;">
               {% csrf_token %}
+              <input type="text" name="comment" placeholder="申請コメント">
               <button type="submit">完了申請</button>
             </form>
           {% elif pt.status == "pending_approval" %}
             <form method="post" action="{% url 'tickets:phase_approve' pt.id %}" style="display:inline;">
               {% csrf_token %}
+              <input type="text" name="comment" placeholder="承認コメント">
               <button type="submit">承認</button>
             </form>
             <form method="post" action="{% url 'tickets:phase_reject' pt.id %}" style="display:inline; margin-left:4px;">
               {% csrf_token %}
+              <input type="text" name="comment" placeholder="却下理由">
               <button type="submit" style="color:#d00;">差し戻し</button>
             </form>
-          {% else %}
-            -
           {% endif %}
+          {% if pt.template_phase.reject_to_phase and pt.status != "not_started" and pt.status != "closed" %}
+            {% if user.is_staff or user in pt.reviewers.all or user in ticket.reviewers.all %}
+              <form method="post" action="{% url 'tickets:phase_return' pt.id %}" style="display:inline; margin-left:4px;">
+                {% csrf_token %}
+                <input type="text" name="comment" placeholder="差し戻し理由">
+                <button type="submit" style="color:#d00;">
+                  {{ pt.template_phase.reject_to_phase.order }}工程目へ戻す
+                </button>
+              </form>
+            {% endif %}
+          {% endif %}
+          {% if pt.status != "in_progress" and pt.status != "rejected" and pt.status != "pending_approval" and not pt.template_phase.reject_to_phase %}－{% endif %}
         </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
   {% endif %}
+
+  <h2>工程別 Output</h2>
+  {% for phase_output_form in phase_artifact_forms %}
+    {% with pt=phase_output_form.phase artifact_form=phase_output_form.form %}
+    <section style="margin: 16px 0; padding: 12px; border: 1px solid #ccc;">
+      <h3>{{ pt.template_phase.order }}. {{ pt.template_phase.get_phase_type_display }}</h3>
+
+      <p><strong>必須Output定義:</strong>
+        {% for definition in pt.template_phase.output_definitions.all %}
+          {{ definition.display_name }}（{{ definition.output_type }}）{% if not forloop.last %}, {% endif %}
+        {% empty %}
+          未定義
+        {% endfor %}
+      </p>
+
+      <table border="1" cellpadding="6" cellspacing="0">
+        <thead><tr><th>成果物種別</th><th>版/ハッシュ/SHA</th><th>成果物・MR参照</th><th>状態</th><th>更新者</th></tr></thead>
+        <tbody>
+          {% for artifact in pt.stage_artifacts.all %}
+          <tr>
+            <td>{{ artifact.get_output_type_display }}</td>
+            <td>
+              {% if artifact.version_id %}版: {{ artifact.version_id }} / {% endif %}
+              {% if artifact.content_hash %}Hash: {{ artifact.content_hash }} / {% endif %}
+              {% if artifact.commit_sha %}SHA: <code>{{ artifact.commit_sha|slice:":8" }}</code>{% else %}-{% endif %}
+            </td>
+            <td>
+              {% if artifact.artifact_uri %}<a href="{{ artifact.artifact_uri }}" target="_blank" rel="noopener">成果物</a>{% endif %}
+              {% if artifact.mr_url %}<a href="{{ artifact.mr_url }}" target="_blank" rel="noopener">MR</a>{% endif %}
+              {% if not artifact.artifact_uri and not artifact.mr_url %}-{% endif %}
+            </td>
+            <td>{{ artifact.get_status_display }}</td>
+            <td>{% if artifact.updated_by %}{{ artifact.updated_by.username }}{% else %}-{% endif %}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5">登録済みOutputはありません。</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      {% if pt.status == "in_progress" or pt.status == "rejected" %}
+        <h4>Outputを登録・更新</h4>
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="register_stage_artifact">
+          <input type="hidden" name="phase_ticket_id" value="{{ pt.id }}">
+          {{ artifact_form.as_p }}
+          <button type="submit">登録する</button>
+        </form>
+      {% else %}
+        <p>この工程が対応中になるとOutputを登録できます。</p>
+      {% endif %}
+    </section>
+    {% endwith %}
+  {% endfor %}
 
   <h2>登録済み Output</h2>
   <table border="1" cellpadding="6" cellspacing="0">
@@ -203,6 +288,40 @@
       {% endfor %}
     </tbody>
   </table>
+
+  <h2>申請チェーン・監査履歴</h2>
+  {% for chain in approval_chains %}
+    <p>
+      サイクル {{ chain.cycle }} / {{ chain.get_status_display }}
+      {% if chain.closed_at %}（{{ chain.closed_at|date:"Y-m-d H:i" }} クローズ）{% endif %}
+    </p>
+    <table border="1" cellpadding="6" cellspacing="0">
+      <thead><tr><th>申請日時</th><th>申請者</th><th>状態</th><th>確認者</th><th>コメント</th><th>スナップショット</th></tr></thead>
+      <tbody>
+      {% for application in chain.applications.all %}
+        <tr>
+          <td>{{ application.submitted_at|date:"Y-m-d H:i" }}</td>
+          <td>{{ application.submitted_by.username }}</td>
+          <td>{{ application.get_status_display }}</td>
+          <td>{% if application.reviewed_by %}{{ application.reviewed_by.username }}{% else %}-{% endif %}</td>
+          <td>{{ application.review_comment|default:application.comment|default:"-" }}</td>
+          <td>{{ application.snapshots.count }}件</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% empty %}
+    <p>申請履歴はありません。</p>
+  {% endfor %}
+
+  <h3>監査イベント</h3>
+  <ul>
+    {% for event in audit_events %}
+      <li>{{ event.created_at|date:"Y-m-d H:i:s" }} {{ event.actor.username }} {{ event.get_action_display }}{% if event.comment %}: {{ event.comment }}{% endif %}</li>
+    {% empty %}
+      <li>監査イベントはありません。</li>
+    {% endfor %}
+  </ul>
 
   <p><a href="{% url 'tickets:list' %}">一覧へ戻る</a></p>
 {% endblock %}

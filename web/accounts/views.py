@@ -11,12 +11,13 @@ def signup_view(request):
         if form.is_valid():
             user = form.save()
             enqueue_dev_user(user, form.cleaned_data["password1"])
-            return redirect('accounts:signup_done')
+            form = SignUpForm()
+            return render(
+                request,
+                'accounts/signup.html',
+                {'form': form, 'success_message': f'ユーザー「{user.username}」を登録しました。'},
+            )
     else:
         form = SignUpForm()
 
     return render(request, 'accounts/signup.html', {'form': form})
-
-
-def signup_done_view(request):
-    return render(request, 'accounts/signup_done.html')

@@ -48,7 +48,6 @@
           {% empty %}
             未割当
           {% endfor %}
-          (<a href="{% url 'tickets:assignees_edit' ticket.id %}">編集</a>)
         </td>
         <td>{{ ticket.target_namespace }}</td>
         <td>

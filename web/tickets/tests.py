@@ -1,3 +1,385 @@
+from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.urls import reverse
 
-# Create your tests here.
+from .forms import (
+    ProcessTemplatePhaseOutputForm,
+    ProcessTemplatePhaseOutputFormSet,
+    StageArtifactForm,
+)
+from .models import (
+    ApprovalChain,
+    ProcessTemplate,
+    ProcessTemplatePhase,
+    ProcessTemplatePhaseOutput,
+    StageArtifact,
+    Ticket,
+)
+
+
+class ApprovalWorkflowTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.assignee = User.objects.create_user(
+            username="assignee",
+            password="pass",
+        )
+        self.reviewer = User.objects.create_user(
+            username="reviewer",
+            password="pass",
+        )
+        self.template = ProcessTemplate.objects.create(name="標準")
+        first_phase = ProcessTemplatePhase.objects.create(
+            template=self.template,
+            order=1,
+            phase_type="requirements",
+        )
+        second_phase = ProcessTemplatePhase.objects.create(
+            template=self.template,
+            order=2,
+            phase_type="basic_design",
+        )
+        self.project = Ticket.objects.create(
+            ticket_type="project",
+            title="案件",
+            reporter=self.assignee,
+            template=self.template,
+        )
+        self.project.assignees.add(self.assignee)
+        self.project.reviewers.add(self.reviewer)
+        self.first = Ticket.objects.create(
+            ticket_type="phase",
+            parent=self.project,
+            template=self.template,
+            template_phase=first_phase,
+            title="要件定義",
+            status="in_progress",
+            reporter=self.assignee,
+        )
+        self.first.assignees.add(self.assignee)
+        self.first.reviewers.add(self.reviewer)
+        self.second = Ticket.objects.create(
+            ticket_type="phase",
+            parent=self.project,
+            template=self.template,
+            template_phase=second_phase,
+            title="基本設計",
+            status="not_started",
+            reporter=self.assignee,
+        )
+        self.second.assignees.add(self.assignee)
+        self.second.reviewers.add(self.reviewer)
+
+    def test_submit_creates_chain_application_snapshot_and_audit(self):
+        self.client.login(username="assignee", password="pass")
+        response = self.client.post(
+            reverse("tickets:phase_submit_approval", args=[self.first.id]),
+            {"comment": "要件を確定しました"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.status, "pending_approval")
+        chain = ApprovalChain.objects.get(ticket=self.first)
+        application = chain.applications.get()
+        self.assertEqual(application.comment, "要件を確定しました")
+        self.assertTrue(application.snapshots.exists())
+        self.assertTrue(
+            self.first.audit_events.filter(action="submitted").exists()
+        )
+
+    def test_approve_closes_chain_and_starts_next_phase(self):
+        self.client.login(username="assignee", password="pass")
+        self.client.post(
+            reverse("tickets:phase_submit_approval", args=[self.first.id]),
+        )
+        self.client.logout()
+        self.client.login(username="reviewer", password="pass")
+        response = self.client.post(
+            reverse("tickets:phase_approve", args=[self.first.id]),
+            {"comment": "承認します"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        self.first.refresh_from_db()
+        self.second.refresh_from_db()
+        self.assertEqual(self.first.status, "completed")
+        self.assertEqual(self.second.status, "in_progress")
+        application = self.first.approval_chains.get().applications.get()
+        self.assertEqual(application.status, "approved")
+        self.assertEqual(application.review_comment, "承認します")
+
+    def test_reject_closes_chain_and_records_reason(self):
+        self.client.login(username="assignee", password="pass")
+        self.client.post(
+            reverse("tickets:phase_submit_approval", args=[self.first.id]),
+        )
+        self.client.logout()
+        self.client.login(username="reviewer", password="pass")
+        self.client.post(
+            reverse("tickets:phase_reject", args=[self.first.id]),
+            {"comment": "要件の不足を修正してください"},
+        )
+        self.first.refresh_from_db()
+        application = self.first.approval_chains.get().applications.get()
+        chain = application.chain
+        self.assertEqual(application.status, "rejected")
+        self.assertEqual(application.review_comment, "要件の不足を修正してください")
+        self.assertEqual(chain.status, "open")
+        self.assertEqual(self.first.status, "rejected")
+
+    def test_reviewer_can_return_phase_to_template_target(self):
+        self.first.status = "completed"
+        self.first.save(update_fields=["status"])
+        self.second.status = "in_progress"
+        self.second.save(update_fields=["status"])
+        self.second.template_phase.reject_to_phase = self.first.template_phase
+        self.second.template_phase.save(update_fields=["reject_to_phase"])
+
+        self.client.login(username="reviewer", password="pass")
+        detail_response = self.client.get(
+            reverse("tickets:detail", args=[self.project.id])
+        )
+        self.assertContains(detail_response, "1工程目へ戻す")
+        response = self.client.post(
+            reverse("tickets:phase_return", args=[self.second.id]),
+            {"comment": "設計の見直しが必要"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        self.first.refresh_from_db()
+        self.second.refresh_from_db()
+        self.assertEqual(self.first.status, "in_progress")
+        self.assertEqual(self.second.status, "not_started")
+        self.assertTrue(
+            self.second.audit_events.filter(action="returned").exists()
+        )
+
+    def test_output_definitions_allow_all_fixed_output_types(self):
+        formset = ProcessTemplatePhaseOutputFormSet(
+            instance=self.first.template_phase,
+            prefix="outputs",
+        )
+        self.assertEqual(formset.extra, 9)
+        self.assertEqual(formset.max_num, 9)
+        self.assertEqual(len(formset.forms), 9)
+
+    def test_output_definitions_are_saved_from_template_edit_view(self):
+        staff = get_user_model().objects.create_superuser(
+            username="template_admin",
+            password="pass",
+            email="template@example.com",
+        )
+        self.client.login(username="template_admin", password="pass")
+
+        data = {
+            "name": self.template.name,
+            "description": self.template.description,
+            "is_active": "on",
+            "phases-TOTAL_FORMS": "9",
+            "phases-INITIAL_FORMS": "2",
+            "phases-MIN_NUM_FORMS": "0",
+            "phases-MAX_NUM_FORMS": "1000",
+            "phases-0-id": str(self.first.template_phase.id),
+            "phases-0-order": "1",
+            "phases-0-phase_type": "requirements",
+            "phases-0-reject_to_type": "",
+            "phases-1-id": str(self.second.template_phase.id),
+            "phases-1-order": "2",
+            "phases-1-phase_type": "basic_design",
+            "phases-1-reject_to_type": "",
+        }
+        for index in range(2, 9):
+            data[f"phases-{index}-order"] = ""
+            data[f"phases-{index}-phase_type"] = ""
+            data[f"phases-{index}-reject_to_type"] = ""
+
+        for phase in (self.first.template_phase, self.second.template_phase):
+            prefix = f"outputs_{phase.id}"
+            data[f"{prefix}-TOTAL_FORMS"] = "9"
+            data[f"{prefix}-INITIAL_FORMS"] = "0"
+            data[f"{prefix}-MIN_NUM_FORMS"] = "0"
+            data[f"{prefix}-MAX_NUM_FORMS"] = "9"
+            for index in range(9):
+                data[f"{prefix}-{index}-output_type"] = ""
+                data[f"{prefix}-{index}-display_name"] = ""
+                data[f"{prefix}-{index}-validation_rule"] = ""
+
+        first_prefix = f"outputs_{self.first.template_phase.id}"
+        data[f"{first_prefix}-0-output_type"] = "evidence"
+        data[f"{first_prefix}-0-display_name"] = "要件レビューエビデンス"
+        data[f"{first_prefix}-0-is_required"] = "on"
+        data[f"{first_prefix}-0-validation_rule"] = "{}"
+
+        response = self.client.post(
+            reverse(
+                "tickets:process_template_edit",
+                args=[self.template.id],
+            ),
+            data,
+        )
+        self.assertRedirects(response, reverse("tickets:manage"))
+        self.assertTrue(
+            ProcessTemplatePhaseOutput.objects.filter(
+                template_phase=self.first.template_phase,
+                output_type="evidence",
+                display_name="要件レビューエビデンス",
+            ).exists()
+        )
+
+        evidence = ProcessTemplatePhaseOutput.objects.get(
+            template_phase=self.first.template_phase,
+            output_type="evidence",
+        )
+        repeat_data = data.copy()
+        repeat_data[f"{first_prefix}-INITIAL_FORMS"] = "1"
+        repeat_data[f"{first_prefix}-0-id"] = str(evidence.id)
+        repeat_data[f"{first_prefix}-0-output_type"] = "evidence"
+        repeat_data[f"{first_prefix}-0-display_name"] = "要件レビューエビデンス更新"
+
+        repeat_response = self.client.post(
+            reverse(
+                "tickets:process_template_edit",
+                args=[self.template.id],
+            ),
+            repeat_data,
+        )
+        self.assertRedirects(repeat_response, reverse("tickets:manage"))
+        self.assertEqual(
+            ProcessTemplatePhaseOutput.objects.filter(
+                template_phase=self.first.template_phase,
+                output_type="evidence",
+            ).count(),
+            1,
+        )
+
+    def test_output_display_name_defaults_to_selected_choice_label(self):
+        form = ProcessTemplatePhaseOutputForm(
+            data={
+                "output_type": "document_requirements",
+                "display_name": "",
+                "is_required": "on",
+                "validation_rule": "{}",
+            }
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["display_name"], "要件定義書")
+
+    def test_output_type_is_selectable_from_fixed_choices(self):
+        expected = {
+            "document_requirements",
+            "document_basic_design",
+            "document_detail_design",
+            "source_code",
+            "build_artifact",
+            "mr_develop_to_main",
+            "test_report",
+            "evidence",
+            "upstream_mr",
+        }
+        definition_form = ProcessTemplatePhaseOutputForm()
+        artifact_form = StageArtifactForm()
+        definition_choices = {
+            value for value, _ in definition_form.fields["output_type"].choices
+            if value
+        }
+        artifact_choices = {
+            value for value, _ in artifact_form.fields["output_type"].choices
+            if value
+        }
+        self.assertEqual(definition_choices, expected)
+        self.assertEqual(artifact_choices, expected)
+
+    def test_stage_artifact_registration_and_required_output_gate(self):
+        definition = ProcessTemplatePhaseOutput.objects.create(
+            template_phase=self.first.template_phase,
+            output_type="document_requirements",
+            display_name="要件定義書",
+            is_required=True,
+        )
+        self.client.login(username="assignee", password="pass")
+        response = self.client.post(
+            reverse("tickets:detail", args=[self.project.id]),
+            {
+                "action": "register_stage_artifact",
+                "phase_ticket_id": self.first.id,
+                f"artifact_{self.first.id}-output_type": definition.output_type,
+                f"artifact_{self.first.id}-alfresco_node_id": "node-123",
+                f"artifact_{self.first.id}-version_id": "1.0",
+                f"artifact_{self.first.id}-content_hash": "abc123",
+                f"artifact_{self.first.id}-commit_sha": "",
+                f"artifact_{self.first.id}-artifact_uri": "",
+                f"artifact_{self.first.id}-metadata": "{}",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        artifact = StageArtifact.objects.get(
+            stage=self.first,
+            output_type="document_requirements",
+        )
+        self.assertEqual(artifact.status, "ready")
+        self.assertEqual(artifact.alfresco_node_id, "node-123")
+        self.assertEqual(artifact.content_hash, "abc123")
+
+        detail_response = self.client.get(
+            reverse("tickets:detail", args=[self.project.id])
+        )
+        self.assertContains(detail_response, "Outputを登録・更新")
+        self.assertContains(
+            detail_response,
+            f'name="artifact_{self.first.id}-output_type"',
+        )
+
+        artifact.status = "draft"
+        artifact.save(update_fields=["status"])
+
+        response = self.client.post(
+            reverse("tickets:phase_submit_approval", args=[self.first.id]),
+        )
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.status, "pending_approval")
+
+    def test_detail_integrates_member_updates(self):
+        staff = get_user_model().objects.create_superuser(
+            username="admin",
+            password="pass",
+            email="admin@example.com",
+        )
+        added = get_user_model().objects.create_user(
+            username="added",
+            password="pass",
+        )
+        self.client.login(username="admin", password="pass")
+        response = self.client.get(
+            reverse("tickets:detail", args=[self.project.id])
+        )
+        self.assertContains(response, "案件メンバーを編集")
+
+        response = self.client.post(
+            reverse("tickets:detail", args=[self.project.id]),
+            {
+                "action": "update_reviewers",
+                "reviewers": [staff.id, added.id, self.reviewer.id],
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        self.assertEqual(
+            set(self.project.reviewers.values_list("id", flat=True)),
+            {staff.id, added.id, self.reviewer.id},
+        )

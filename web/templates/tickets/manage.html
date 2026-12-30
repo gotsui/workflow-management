@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+
+{% block title %}設定 - チケット管理{% endblock %}
+
+{% block content %}
+  <h1>管理設定</h1>
+
+  <section>
+    <h2>本流リポジトリ</h2>
+    <p><a href="{% url 'tickets:upstream_repo_create' %}">新規リポジトリ登録</a></p>
+    <table border="1" cellpadding="6" cellspacing="0">
+      <thead>
+        <tr><th>表示名</th><th>GitLab Project ID</th><th>既定のFork先</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+        {% for repo in repos %}
+        <tr>
+          <td>{{ repo.name }}</td>
+          <td>{{ repo.gitlab_project_id }}</td>
+          <td>{{ repo.default_target_namespace|default:"未設定" }}</td>
+          <td><a href="{% url 'tickets:upstream_repo_edit' repo.id %}">編集</a></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4">登録済みリポジトリはありません。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section style="margin-top: 32px;">
+    <h2>工程テンプレート</h2>
+    <p><a href="{% url 'tickets:process_template_create' %}">新規テンプレート作成</a></p>
+    <table border="1" cellpadding="6" cellspacing="0">
+      <thead>
+        <tr><th>テンプレート名</th><th>工程構成</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+        {% for tpl in templates %}
+        <tr>
+          <td>{{ tpl.name }}</td>
+          <td>
+            {% for phase in tpl.phases.all %}
+              {{ phase.order }}. {{ phase.get_phase_type_display }}{% if not forloop.last %} / {% endif %}
+            {% empty %}
+              工程未登録
+            {% endfor %}
+          </td>
+          <td><a href="{% url 'tickets:process_template_edit' tpl.id %}">編集</a></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="3">登録済みテンプレートはありません。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section style="margin-top: 32px;">
+    <h2>ユーザー</h2>
+    <p><a href="{% url 'accounts:signup' %}">ユーザー登録画面を開く</a></p>
+  </section>
+{% endblock %}

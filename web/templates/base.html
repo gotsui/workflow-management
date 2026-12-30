@@ -24,7 +24,7 @@
     <div>
       <span>ログイン: {{ user.username }}</span>
       {% if user.is_staff %}
-        | <a href="/admin/" target="_blank">Django管理画面</a>
+        | <a href="{% url 'tickets:manage' %}">設定</a>
       {% endif %}
       |
       <form method="post" action="{% url 'accounts:logout' %}" style="display: inline; margin: 0;">
@@ -40,8 +40,7 @@
   <nav class="admin-nav">
     <span>[管理者メニュー]</span>
     <a href="{% url 'tickets:create' %}">新規案件作成</a>
-    <a href="{% url 'tickets:upstream_repo_list' %}">本流リポジトリ管理</a>
-    <a href="{% url 'tickets:process_template_list' %}">工程テンプレート管理</a>
+    <a href="{% url 'tickets:manage' %}">設定（リポジトリ・テンプレート・ユーザー）</a>
     <a href="{% url 'accounts:signup' %}">ユーザー登録</a>
   </nav>
   {% endif %}

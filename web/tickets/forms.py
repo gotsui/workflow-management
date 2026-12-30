@@ -1,6 +1,13 @@
 from django import forms
 from django.forms import BaseInlineFormSet, inlineformset_factory
-from .models import ProcessTemplate, ProcessTemplatePhase, Ticket, UpstreamRepository
+from .models import (
+    ProcessTemplate,
+    ProcessTemplatePhase,
+    ProcessTemplatePhaseOutput,
+    StageArtifact,
+    Ticket,
+    UpstreamRepository,
+)
 
 
 class TicketCreateForm(forms.ModelForm):
@@ -111,6 +118,77 @@ class ProcessTemplateForm(forms.ModelForm):
         }
 
 
+class ProcessTemplatePhaseOutputForm(forms.ModelForm):
+    class Meta:
+        model = ProcessTemplatePhaseOutput
+        fields = ("output_type", "display_name", "is_required", "validation_rule")
+        widgets = {
+            "display_name": forms.TextInput(
+                attrs={"placeholder": "例: 要件定義書"}
+            ),
+            "validation_rule": forms.Textarea(
+                attrs={"rows": 2, "placeholder": '{"requires_hash": true}'}
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.instance.pk:
+            self.fields["output_type"].required = False
+            self.fields["display_name"].required = False
+            self.fields["is_required"].initial = False
+            self.fields["validation_rule"].initial = ""
+
+    def clean(self):
+        cleaned_data = super().clean()
+        output_type = cleaned_data.get("output_type")
+        display_name = (cleaned_data.get("display_name") or "").strip()
+        if not output_type and not display_name:
+            return cleaned_data
+        if not output_type:
+            self.add_error("output_type", "成果物種別を選択してください。")
+        if not display_name and output_type:
+            display_name = dict(
+                ProcessTemplatePhaseOutput.OUTPUT_TYPE_CHOICES
+            ).get(output_type, "")
+            cleaned_data["display_name"] = display_name
+        if not display_name:
+            self.add_error("display_name", "表示名を入力してください。")
+        else:
+            cleaned_data["display_name"] = display_name
+        return cleaned_data
+
+
+class StageArtifactForm(forms.ModelForm):
+    class Meta:
+        model = StageArtifact
+        fields = (
+            "output_type",
+            "alfresco_node_id",
+            "version_id",
+            "content_hash",
+            "commit_sha",
+            "pipeline_id",
+            "pipeline_url",
+            "artifact_uri",
+            "artifact_hash",
+            "mr_iid",
+            "mr_url",
+            "target_project_id",
+            "metadata",
+        )
+        widgets = {
+            "metadata": forms.Textarea(
+                attrs={"rows": 2, "placeholder": "{}"}
+            ),
+        }
+
+    def __init__(self, *args, output_choices=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if output_choices is not None:
+            self.fields["output_type"].choices = [("", "---------"), *output_choices]
+
+
 class ProcessTemplatePhaseForm(forms.ModelForm):
     # まだ保存されていない工程同士でも差し戻し先を選べるよう、種別コードで選択させる
     reject_to_type = forms.ChoiceField(
@@ -147,6 +225,23 @@ class BaseProcessTemplatePhaseFormSet(BaseInlineFormSet):
             phase_types.add(ptype)
 
 
+class BaseProcessTemplatePhaseOutputFormSet(BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        output_types = set()
+        for form in self.forms:
+            if not form.cleaned_data or form.cleaned_data.get("DELETE"):
+                continue
+            output_type = form.cleaned_data.get("output_type")
+            if not output_type:
+                continue
+            if output_type in output_types:
+                raise forms.ValidationError(
+                    "同じ成果物種別が重複しています。"
+                )
+            output_types.add(output_type)
+
+
 ProcessTemplatePhaseFormSet = inlineformset_factory(
     ProcessTemplate,
     ProcessTemplatePhase,
@@ -154,5 +249,16 @@ ProcessTemplatePhaseFormSet = inlineformset_factory(
     formset=BaseProcessTemplatePhaseFormSet,
     fk_name="template",
     extra=7,
+    can_delete=True,
+)
+
+ProcessTemplatePhaseOutputFormSet = inlineformset_factory(
+    ProcessTemplatePhase,
+    ProcessTemplatePhaseOutput,
+    form=ProcessTemplatePhaseOutputForm,
+    formset=BaseProcessTemplatePhaseOutputFormSet,
+    fk_name="template_phase",
+    extra=9,
+    max_num=9,
     can_delete=True,
 )

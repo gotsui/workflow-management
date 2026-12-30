@@ -9,5 +9,5 @@
     {{ form.as_p }}
     <button type="submit">{% if is_edit %}更新する{% else %}登録する{% endif %}</button>
   </form>
-  <p><a href="{% url 'tickets:upstream_repo_list' %}">本流リポジトリ一覧へ戻る</a></p>
+  <p><a href="{% url 'tickets:manage' %}">設定一覧へ戻る</a></p>
 {% endblock %}

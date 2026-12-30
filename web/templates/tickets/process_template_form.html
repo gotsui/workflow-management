@@ -10,7 +10,7 @@
     {{ form.as_p }}
 
     <h2>工程ステップ設定</h2>
-    <p>不要な工程は「実施順序」と「工程」を空欄にするか、「削除」にチェックを入れて登録してください。</p>
+    <p>工程を省略する場合は、該当行の「削除」にチェックを入れて更新してください。行を空欄にするだけでは工程は削除されません。</p>
 
     {% if formset.non_form_errors %}
       <div style="color: #d00; font-weight: bold;">{{ formset.non_form_errors }}</div>
@@ -50,10 +50,58 @@
       </tbody>
     </table>
 
+    {% if phase_output_formsets %}
+    <h2>工程別の必須Output定義</h2>
+    {% for output_formset in phase_output_formsets %}
+      <fieldset style="margin: 12px 0; padding: 12px;">
+        <legend>{{ output_formset.instance.order }}. {{ output_formset.instance.get_phase_type_display }}</legend>
+        {{ output_formset.management_form }}
+        <table border="1" cellpadding="6" cellspacing="0">
+          <thead>
+            <tr><th>成果物種別</th><th>表示名</th><th>必須</th><th>判定ルール（JSON）</th><th>削除</th></tr>
+          </thead>
+          <tbody>
+            {% for oform in output_formset %}
+            <tr>
+              <td>{{ oform.id }}{{ oform.output_type }}</td>
+              <td>{{ oform.display_name }}</td>
+              <td>{{ oform.is_required }}</td>
+              <td>{{ oform.validation_rule }}</td>
+              <td>{% if oform.instance.pk %}{{ oform.DELETE }}{% else %}-{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </fieldset>
+    {% endfor %}
+    {% endif %}
+
     <p style="margin-top: 16px;">
       <button type="submit">{% if is_edit %}更新する{% else %}登録する{% endif %}</button>
     </p>
   </form>
 
-  <p><a href="{% url 'tickets:process_template_list' %}">工程テンプレート一覧へ戻る</a></p>
+  <p><a href="{% url 'tickets:manage' %}">設定一覧へ戻る</a></p>
+  <script>
+    (function () {
+      function syncDisplayName(select) {
+        const row = select.closest("tr");
+        if (!row) return;
+        const displayName = row.querySelector(
+          'input[name$="-display_name"]'
+        );
+        if (!displayName) return;
+        if (select.value && (displayName.value === "" || displayName.dataset.autoFilled === "true")) {
+          const selectedLabel = select.options[select.selectedIndex].text;
+          displayName.value = selectedLabel;
+          displayName.dataset.autoFilled = "true";
+        }
+      }
+
+      document.querySelectorAll('select[name$="-output_type"]').forEach((select) => {
+        select.addEventListener("change", () => syncDisplayName(select));
+        syncDisplayName(select);
+      });
+    })();
+  </script>
 {% endblock %}
