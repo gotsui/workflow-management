@@ -2,6 +2,7 @@ import hmac
 import json
 import os
 import re
+from types import SimpleNamespace
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db import models, transaction
@@ -22,10 +23,9 @@ from .forms import (
     UpstreamRepositoryForm,
 )
 from .models import (
-    ApplicationSnapshot,
     ApprovalApplication,
-    ApprovalChain,
-    AuditEvent,
+    ApprovalHistory,
+    UpdateHistory,
     ProcessTemplate,
     ProcessTemplatePhase,
     ProcessTemplatePhaseOutput,
@@ -48,30 +48,27 @@ TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
 staff_required = user_passes_test(lambda u: u.is_staff)
 
 
-def _get_open_chain(ticket: Ticket) -> ApprovalChain:
-    chain = ticket.approval_chains.filter(status="open").order_by("-cycle").first()
-    if chain:
-        return chain
-    latest_cycle = ticket.approval_chains.aggregate(
-        models.Max("cycle")
-    )["cycle__max"] or 0
-    return ApprovalChain.objects.create(
-        ticket=ticket,
-        stage=ticket,
-        cycle=latest_cycle + 1,
-        status="open",
+def _get_open_chain_cycle(ticket: Ticket) -> int:
+    chain = (
+        ApprovalApplication.objects.filter(stage=ticket, chain_status="open")
+        .order_by("-chain_cycle")
+        .first()
     )
+    if chain:
+        return chain.chain_cycle
+    latest_cycle = ApprovalApplication.objects.filter(stage=ticket).aggregate(
+        models.Max("chain_cycle")
+    )["chain_cycle__max"] or 0
+    return latest_cycle + 1
 
 
-def _snapshot_application(application: ApprovalApplication) -> None:
-    ticket = application.chain.ticket
+def _snapshot_application(ticket: Ticket) -> list[dict]:
     root = ticket.root_ticket
-    stage = application.chain.stage or ticket
+    snapshots = []
+    stage = ticket
     for artifact in stage.stage_artifacts.all():
-        ApplicationSnapshot.objects.create(
-            application=application,
-            ticket=ticket,
-            kind=(
+        snapshots.append({
+            "kind": (
                 "document"
                 if artifact.output_type.startswith("document")
                 or artifact.output_type.startswith("test_report")
@@ -83,64 +80,59 @@ def _snapshot_application(application: ApprovalApplication) -> None:
                 if artifact.output_type.startswith("mr") or "mr_" in artifact.output_type
                 else "code"
             ),
-            output_type=artifact.output_type,
-            reference=artifact.mr_url or artifact.artifact_uri,
-            version_id=artifact.version_id,
-            content_hash=artifact.content_hash or artifact.artifact_hash,
-            commit_sha=artifact.commit_sha,
-            artifact_id=(
+            "output_type": artifact.output_type,
+            "reference": artifact.mr_url or artifact.artifact_uri,
+            "version_id": artifact.version_id,
+            "content_hash": artifact.content_hash or artifact.artifact_hash,
+            "commit_sha": artifact.commit_sha,
+            "artifact_id": (
                 str(artifact.pipeline_id)
                 if artifact.pipeline_id
                 else artifact.alfresco_node_id
             ),
-            artifact_uri=artifact.artifact_uri,
-            artifact_hash=artifact.artifact_hash,
-            pipeline_id=artifact.pipeline_id,
-            mr_iid=artifact.mr_iid,
-            mr_url=artifact.mr_url,
-            parsed_metadata=artifact.metadata,
-        )
+            "artifact_uri": artifact.artifact_uri,
+            "artifact_hash": artifact.artifact_hash,
+            "pipeline_id": artifact.pipeline_id,
+            "mr_iid": artifact.mr_iid,
+            "mr_url": artifact.mr_url,
+            "parsed_metadata": artifact.metadata,
+        })
     if root.base_commit_sha:
-        ApplicationSnapshot.objects.create(
-            application=application,
-            ticket=ticket,
-            kind="code",
-            output_type="source_code",
-            commit_sha=root.base_commit_sha,
-        )
+        snapshots.append({
+            "kind": "code",
+            "output_type": "source_code",
+            "commit_sha": root.base_commit_sha,
+        })
     elif not root.outputs.exists():
-        ApplicationSnapshot.objects.create(
-            application=application,
-            ticket=ticket,
-            kind="code",
-            reference="commit-sha-not-recorded",
-        )
+        snapshots.append({
+            "kind": "code",
+            "reference": "commit-sha-not-recorded",
+        })
     for output in root.outputs.all():
         kind = "build" if output.pipeline_id or output.artifact_url else "code"
-        ApplicationSnapshot.objects.create(
-            application=application,
-            ticket=ticket,
-            kind=kind,
-            output_type=(
+        snapshots.append({
+            "kind": kind,
+            "output_type": (
                 "build_artifact"
                 if kind == "build"
                 else "upstream_mr" if output.stage == "upstream_develop"
                 else "mr_develop_to_main"
             ),
-            reference=output.mr_url,
-            commit_sha=output.head_commit_sha,
-            pipeline_id=output.pipeline_id,
-            artifact_id=str(output.pipeline_id) if output.pipeline_id else "",
-            artifact_uri=output.artifact_url,
-            content_hash=output.artifact_url,
-            mr_iid=output.mr_iid,
-            mr_url=output.mr_url,
-            parsed_metadata={
+            "reference": output.mr_url,
+            "commit_sha": output.head_commit_sha,
+            "pipeline_id": output.pipeline_id,
+            "artifact_id": str(output.pipeline_id) if output.pipeline_id else "",
+            "artifact_uri": output.artifact_url,
+            "content_hash": output.artifact_url,
+            "mr_iid": output.mr_iid,
+            "mr_url": output.mr_url,
+            "parsed_metadata": {
                 "stage": output.stage,
                 "mr_iid": output.mr_iid,
                 "output_status": output.status,
             },
-        )
+        })
+    return snapshots
 
 
 @login_required
@@ -392,17 +384,37 @@ def ticket_detail_view(request, ticket_id: int):
         .prefetch_related("assignees", "reviewers")
         .order_by("id")
     )
-    approval_chains = (
-        ApprovalChain.objects.filter(
-            models.Q(ticket__parent=ticket) | models.Q(stage__parent=ticket)
-        ).prefetch_related(
-            "applications__snapshots",
-            "applications__submitted_by",
-            "applications__reviewed_by",
-        ).select_related("ticket", "stage")
-        .order_by("-cycle")
+    applications = (
+        ApprovalApplication.objects.filter(stage__parent=ticket)
+        .select_related("stage__template_phase", "submitted_by")
+        .prefetch_related("approval_history__actor")
+        .order_by("stage__template_phase__order", "chain_cycle", "application_no")
     )
-    audit_events = AuditEvent.objects.filter(
+    chain_groups = {}
+    for application in applications:
+        key = (application.stage_id, application.chain_cycle)
+        if key not in chain_groups:
+            chain_groups[key] = SimpleNamespace(
+                cycle=application.chain_cycle,
+                status_display=(
+                    "クローズ"
+                    if application.chain_status == "closed"
+                    else "申請中"
+                ),
+                closed_at=application.chain_closed_at,
+                stage=application.stage,
+                applications=[],
+            )
+        chain_groups[key].applications.append(application)
+    approval_chains = sorted(
+        chain_groups.values(),
+        key=lambda chain: (
+            chain.stage.template_phase.order if chain.stage.template_phase else 0,
+            chain.cycle,
+        ),
+        reverse=True,
+    )
+    audit_events = UpdateHistory.objects.filter(
         models.Q(project=ticket) | models.Q(ticket=ticket) | models.Q(stage__parent=ticket)
     ).select_related(
         "actor", "application"
@@ -463,17 +475,22 @@ def phase_submit_approval_view(request, phase_ticket_id: int):
             + ", ".join(missing_output_types)
         )
 
-    chain = _get_open_chain(phase_ticket)
+    chain_cycle = _get_open_chain_cycle(phase_ticket)
+    application_no = ApprovalApplication.objects.filter(
+        stage=phase_ticket,
+        chain_cycle=chain_cycle,
+    ).count() + 1
     application = ApprovalApplication.objects.create(
-        chain=chain,
+        stage=phase_ticket,
         submitted_by=request.user,
         status="submitted",
         comment=(request.POST.get("comment") or "").strip(),
-        application_no=chain.applications.count() + 1,
+        application_no=application_no,
+        chain_cycle=chain_cycle,
         target_commit_sha=root.base_commit_sha if (root := phase_ticket.root_ticket).base_commit_sha else "",
+        snapshots=_snapshot_application(phase_ticket),
     )
-    _snapshot_application(application)
-    AuditEvent.objects.create(
+    UpdateHistory.objects.create(
         ticket=phase_ticket,
         application=application,
         actor=request.user,
@@ -481,7 +498,7 @@ def phase_submit_approval_view(request, phase_ticket_id: int):
         stage=phase_ticket,
         action="submitted",
         comment=application.comment,
-        detail={"chain_id": chain.id, "cycle": chain.cycle},
+        detail={"stage_id": phase_ticket.id, "cycle": chain_cycle},
     )
     phase_ticket.status = "pending_approval"
     phase_ticket.save(update_fields=["status"])
@@ -503,46 +520,66 @@ def phase_approve_view(request, phase_ticket_id: int):
     if not (is_phase_reviewer or is_root_reviewer):
         return HttpResponseForbidden("この工程の確認者ではありません。")
 
-    chain = phase_ticket.approval_chains.filter(status="open").order_by("-cycle").first()
     application = (
-        chain.applications.filter(status="submitted").order_by("-submitted_at").first()
-        if chain
-        else None
+        ApprovalApplication.objects.filter(
+            stage=phase_ticket,
+            chain_status="open",
+            status="submitted",
+        )
+        .order_by("-chain_cycle", "-application_no")
+        .first()
     )
     if application:
+        review_comment = (request.POST.get("comment") or "").strip()
+        closed_at = timezone.now()
         application.status = "approved"
-        application.reviewed_by = request.user
-        application.reviewed_at = timezone.now()
-        application.review_comment = (request.POST.get("comment") or "").strip()
-        application.save(update_fields=[
-            "status",
-            "reviewed_by",
-            "reviewed_at",
-            "review_comment",
-        ])
-        chain.status = "approved"
-        chain.closed_at = timezone.now()
-        chain.closed_reason = "completed"
-        chain.save(update_fields=["status", "closed_at", "closed_reason"])
-        AuditEvent.objects.create(
+        application.chain_status = "closed"
+        application.chain_closed_at = closed_at
+        application.chain_closed_reason = "completed"
+        application.save(
+            update_fields=[
+                "status",
+                "chain_status",
+                "chain_closed_at",
+                "chain_closed_reason",
+            ]
+        )
+        ApprovalApplication.objects.filter(
+            stage=phase_ticket,
+            chain_cycle=application.chain_cycle,
+        ).update(
+            chain_status="closed",
+            chain_closed_at=closed_at,
+            chain_closed_reason="completed",
+        )
+        ApprovalHistory.objects.create(
+            application=application,
+            decision="approved",
+            actor=request.user,
+            comment=review_comment,
+        )
+        UpdateHistory.objects.create(
             ticket=phase_ticket,
             application=application,
             actor=request.user,
             action="approved",
-            comment=application.review_comment,
-            detail={"chain_id": chain.id, "cycle": chain.cycle},
+            comment=review_comment,
+            detail={"cycle": application.chain_cycle},
         )
-        AuditEvent.objects.create(
+        UpdateHistory.objects.create(
             ticket=phase_ticket,
             application=application,
             actor=request.user,
             action="chain_closed",
-            detail={"chain_id": chain.id, "cycle": chain.cycle, "result": "approved"},
+            detail={
+                "cycle": application.chain_cycle,
+                "result": "approved",
+            },
         )
 
     phase_ticket.status = "completed"
     phase_ticket.save(update_fields=["status"])
-    AuditEvent.objects.create(
+    UpdateHistory.objects.create(
         ticket=phase_ticket,
         actor=request.user,
         action="phase_completed",
@@ -562,7 +599,7 @@ def phase_approve_view(request, phase_ticket_id: int):
             if sib.status == "not_started":
                 sib.status = "in_progress"
                 sib.save(update_fields=["status"])
-                AuditEvent.objects.create(
+                UpdateHistory.objects.create(
                     ticket=sib,
                     actor=request.user,
                     action="phase_started",
@@ -615,31 +652,32 @@ def phase_reject_view(request, phase_ticket_id: int):
     if not (request.user.is_staff or is_phase_reviewer or is_root_reviewer):
         return HttpResponseForbidden("この工程の確認者ではありません。")
 
-    chain = phase_ticket.approval_chains.filter(status="open").order_by("-cycle").first()
     application = (
-        chain.applications.filter(status="submitted").order_by("-submitted_at").first()
-        if chain
-        else None
+        ApprovalApplication.objects.filter(
+            stage=phase_ticket,
+            chain_status="open",
+            status="submitted",
+        )
+        .order_by("-chain_cycle", "-application_no")
+        .first()
     )
     review_comment = (request.POST.get("comment") or "").strip()
     if application:
         application.status = "rejected"
-        application.reviewed_by = request.user
-        application.reviewed_at = timezone.now()
-        application.review_comment = review_comment
-        application.save(update_fields=[
-            "status",
-            "reviewed_by",
-            "reviewed_at",
-            "review_comment",
-        ])
-        AuditEvent.objects.create(
+        application.save(update_fields=["status"])
+        ApprovalHistory.objects.create(
+            application=application,
+            decision="rejected",
+            actor=request.user,
+            comment=review_comment,
+        )
+        UpdateHistory.objects.create(
             ticket=phase_ticket,
             application=application,
             actor=request.user,
             action="rejected",
             comment=review_comment,
-            detail={"chain_id": chain.id, "cycle": chain.cycle},
+            detail={"cycle": application.chain_cycle},
         )
 
     reject_target_tpl = (
@@ -705,22 +743,30 @@ def _return_to_template_phase(
         if not target_phase.order <= order <= current_phase.order:
             continue
 
-        chain = sibling.approval_chains.filter(status="open").order_by("-cycle").first()
-        if chain:
-            for application in chain.applications.filter(status="submitted"):
+        open_application = (
+            ApprovalApplication.objects.filter(
+                stage=sibling,
+                chain_status="open",
+            )
+            .order_by("-chain_cycle", "-application_no")
+            .first()
+        )
+        if open_application:
+            open_applications = ApprovalApplication.objects.filter(
+                stage=sibling,
+                chain_cycle=open_application.chain_cycle,
+                chain_status="open",
+            )
+            for application in open_applications.filter(status="submitted"):
                 application.status = "rejected"
-                application.reviewed_by = actor
-                application.reviewed_at = timezone.now()
-                application.review_comment = comment
-                application.save(
-                    update_fields=[
-                        "status",
-                        "reviewed_by",
-                        "reviewed_at",
-                        "review_comment",
-                    ]
+                application.save(update_fields=["status"])
+                ApprovalHistory.objects.create(
+                    application=application,
+                    decision="rejected",
+                    actor=actor,
+                    comment=comment,
                 )
-                AuditEvent.objects.create(
+                UpdateHistory.objects.create(
                     ticket=sibling,
                     application=application,
                     actor=actor,
@@ -728,10 +774,11 @@ def _return_to_template_phase(
                     comment=comment,
                     detail={"reason": "stage_rollback"},
                 )
-            chain.status = "closed"
-            chain.closed_at = timezone.now()
-            chain.closed_reason = "stage_rollback"
-            chain.save(update_fields=["status", "closed_at", "closed_reason"])
+            open_applications.update(
+                chain_status="closed",
+                chain_closed_at=timezone.now(),
+                chain_closed_reason="stage_rollback",
+            )
 
         sibling.status = (
             "in_progress" if sibling.pk == target_ticket.pk else "not_started"
@@ -740,7 +787,7 @@ def _return_to_template_phase(
 
     phase_ticket.parent.status = "in_progress"
     phase_ticket.parent.save(update_fields=["status"])
-    AuditEvent.objects.create(
+    UpdateHistory.objects.create(
         ticket=phase_ticket,
         application=rejected_application,
         actor=actor,
@@ -753,7 +800,7 @@ def _return_to_template_phase(
             "target_ticket_id": target_ticket.id,
         },
     )
-    AuditEvent.objects.create(
+    UpdateHistory.objects.create(
         ticket=target_ticket,
         actor=actor,
         project=phase_ticket.parent,

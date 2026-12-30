@@ -292,20 +292,24 @@
   <h2>申請チェーン・監査履歴</h2>
   {% for chain in approval_chains %}
     <p>
-      サイクル {{ chain.cycle }} / {{ chain.get_status_display }}
+      {{ chain.stage.template_phase.get_phase_type_display }} / サイクル {{ chain.cycle }} / {{ chain.status_display }}
       {% if chain.closed_at %}（{{ chain.closed_at|date:"Y-m-d H:i" }} クローズ）{% endif %}
     </p>
     <table border="1" cellpadding="6" cellspacing="0">
-      <thead><tr><th>申請日時</th><th>申請者</th><th>状態</th><th>確認者</th><th>コメント</th><th>スナップショット</th></tr></thead>
+      <thead><tr><th>申請日時</th><th>申請者</th><th>状態</th><th>承認履歴</th><th>申請コメント</th><th>スナップショット</th></tr></thead>
       <tbody>
-      {% for application in chain.applications.all %}
+      {% for application in chain.applications %}
         <tr>
           <td>{{ application.submitted_at|date:"Y-m-d H:i" }}</td>
           <td>{{ application.submitted_by.username }}</td>
           <td>{{ application.get_status_display }}</td>
-          <td>{% if application.reviewed_by %}{{ application.reviewed_by.username }}{% else %}-{% endif %}</td>
-          <td>{{ application.review_comment|default:application.comment|default:"-" }}</td>
-          <td>{{ application.snapshots.count }}件</td>
+          <td>
+            {% for decision in application.approval_history.all %}
+              {{ decision.actor.username }} {{ decision.get_decision_display }}（{{ decision.decided_at|date:"Y-m-d H:i" }}）{% if decision.comment %}: {{ decision.comment }}{% endif %}
+            {% empty %}未確認{% endfor %}
+          </td>
+          <td>{{ application.comment|default:"-" }}</td>
+          <td>{{ application.snapshots|length }}件</td>
         </tr>
       {% endfor %}
       </tbody>
@@ -314,7 +318,7 @@
     <p>申請履歴はありません。</p>
   {% endfor %}
 
-  <h3>監査イベント</h3>
+  <h3>更新履歴</h3>
   <ul>
     {% for event in audit_events %}
       <li>{{ event.created_at|date:"Y-m-d H:i:s" }} {{ event.actor.username }} {{ event.get_action_display }}{% if event.comment %}: {{ event.comment }}{% endif %}</li>

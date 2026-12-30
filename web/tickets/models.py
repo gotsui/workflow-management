@@ -452,69 +452,22 @@ class MergeRequestTracking(models.Model):
         ]
 
 
-class ApprovalChain(models.Model):
-    STATUS_CHOICES = [
-        ("open", "申請中"),
-        ("closed", "クローズ"),
-    ]
-
-    ticket = models.ForeignKey(
-        Ticket,
-        on_delete=models.CASCADE,
-        related_name="approval_chains",
-        verbose_name="工程チケット",
-        null=True,
-        blank=True,
-    )
-    stage = models.ForeignKey(
-        Ticket,
-        on_delete=models.CASCADE,
-        related_name="stage_approval_chains",
-        verbose_name="工程",
-        null=True,
-        blank=True,
-    )
-    status = models.CharField(
-        "申請チェーン状態",
-        max_length=20,
-        choices=STATUS_CHOICES,
-        default="open",
-    )
-    cycle = models.PositiveIntegerField("申請サイクル", default=1)
-    opened_at = models.DateTimeField("開始日時", auto_now_add=True)
-    closed_at = models.DateTimeField("クローズ日時", null=True, blank=True)
-    closed_reason = models.CharField(
-        "クローズ理由",
-        max_length=30,
-        blank=True,
-    )
-
-    class Meta:
-        ordering = ["-opened_at", "-id"]
-        constraints = [
-            models.UniqueConstraint(
-                fields=["ticket", "cycle"],
-                name="uniq_approval_chain_ticket_cycle",
-            ),
-            models.UniqueConstraint(
-                fields=["stage", "cycle"],
-                name="uniq_stage_approval_chain_cycle",
-            ),
-        ]
-
-
 class ApprovalApplication(models.Model):
     STATUS_CHOICES = [
         ("submitted", "申請中"),
         ("approved", "承認済み"),
         ("rejected", "却下"),
     ]
+    CHAIN_STATUS_CHOICES = [
+        ("open", "申請中"),
+        ("closed", "クローズ"),
+    ]
 
-    chain = models.ForeignKey(
-        ApprovalChain,
+    stage = models.ForeignKey(
+        Ticket,
         on_delete=models.CASCADE,
-        related_name="applications",
-        verbose_name="申請チェーン",
+        related_name="approval_applications",
+        verbose_name="工程チケット",
     )
     submitted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -531,87 +484,71 @@ class ApprovalApplication(models.Model):
     comment = models.TextField("申請コメント", blank=True)
     submitted_at = models.DateTimeField("申請日時", auto_now_add=True)
     application_no = models.PositiveIntegerField("チェーン内申請番号", default=1)
-    target_commit_sha = models.CharField("検証対象コミットSHA", max_length=40, blank=True)
-    reviewed_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="reviewed_approval_applications",
-        verbose_name="確認者",
+    chain_cycle = models.PositiveIntegerField("申請チェーンサイクル", default=1)
+    chain_status = models.CharField(
+        "申請チェーン状態",
+        max_length=20,
+        choices=CHAIN_STATUS_CHOICES,
+        default="open",
     )
-    reviewed_at = models.DateTimeField("確認日時", null=True, blank=True)
-    review_comment = models.TextField("却下・承認コメント", blank=True)
+    chain_closed_at = models.DateTimeField("チェーンクローズ日時", null=True, blank=True)
+    chain_closed_reason = models.CharField("チェーンクローズ理由", max_length=30, blank=True)
+    target_commit_sha = models.CharField("検証対象コミットSHA", max_length=40, blank=True)
+    snapshots = models.JSONField("申請時スナップショット", default=list, blank=True)
 
     class Meta:
         ordering = ["-submitted_at", "-id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["chain", "application_no"],
-                name="uniq_chain_application_no",
-            )
-        ]
-
-
-class ApplicationSnapshot(models.Model):
-    KIND_CHOICES = [
-        ("document", "文書"),
-        ("code", "ソースコード"),
-        ("build", "ビルド成果物"),
-        ("evidence", "エビデンス"),
-    ]
-
-    application = models.ForeignKey(
-        ApprovalApplication,
-        on_delete=models.CASCADE,
-        related_name="snapshots",
-        verbose_name="承認申請",
-    )
-    ticket = models.ForeignKey(
-        Ticket,
-        on_delete=models.CASCADE,
-        related_name="application_snapshots",
-        verbose_name="工程チケット",
-        null=True,
-        blank=True,
-    )
-    output_type = models.CharField(
-        "Output種別",
-        max_length=50,
-        choices=ProcessTemplatePhaseOutput.OUTPUT_TYPE_CHOICES,
-        blank=True,
-    )
-    kind = models.CharField("成果物種別", max_length=20, choices=KIND_CHOICES)
-    reference = models.CharField("成果物参照", max_length=500, blank=True)
-    version_id = models.CharField("文書バージョンID", max_length=200, blank=True)
-    content_hash = models.CharField("コンテンツハッシュ", max_length=128, blank=True)
-    commit_sha = models.CharField("コミットSHA", max_length=40, blank=True)
-    artifact_id = models.CharField("成果物ID", max_length=200, blank=True)
-    artifact_uri = models.CharField("成果物URI", max_length=500, blank=True)
-    artifact_hash = models.CharField("成果物ハッシュ", max_length=128, blank=True)
-    mr_iid = models.PositiveIntegerField("MR IID", null=True, blank=True)
-    mr_url = models.URLField("MR URL", blank=True)
-    pipeline_id = models.PositiveIntegerField("CIジョブID", null=True, blank=True)
-    parsed_metadata = models.JSONField("解析済みメタデータ", default=dict, blank=True)
-    created_at = models.DateTimeField("記録日時", auto_now_add=True)
-
-    class Meta:
-        ordering = ["kind", "id"]
-        constraints = [
-            models.UniqueConstraint(
-                fields=["application", "output_type"],
-                name="uniq_application_snapshot_output",
-                condition=~models.Q(output_type=""),
+                fields=["stage", "chain_cycle", "application_no"],
+                name="uniq_stage_cycle_application_no",
             )
         ]
 
     def save(self, *args, **kwargs):
         if self.pk:
-            raise ValidationError("Application snapshots are immutable")
+            original_snapshots = type(self).objects.filter(pk=self.pk).values_list(
+                "snapshots", flat=True
+            ).first()
+            if original_snapshots != self.snapshots:
+                raise ValidationError("Approval application snapshots are immutable")
         super().save(*args, **kwargs)
 
 
-class AuditEvent(models.Model):
+class ApprovalHistory(models.Model):
+    DECISION_CHOICES = [
+        ("approved", "承認"),
+        ("rejected", "却下"),
+    ]
+
+    application = models.ForeignKey(
+        ApprovalApplication,
+        on_delete=models.CASCADE,
+        related_name="approval_history",
+        verbose_name="承認申請",
+    )
+    decision = models.CharField("判断", max_length=20, choices=DECISION_CHOICES)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="approval_history",
+        verbose_name="確認者",
+        null=True,
+        blank=True,
+    )
+    comment = models.TextField("判断コメント", blank=True)
+    decided_at = models.DateTimeField("判断日時", auto_now_add=True)
+
+    class Meta:
+        ordering = ["decided_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["application"],
+                name="uniq_approval_history_application",
+            )
+        ]
+
+class UpdateHistory(models.Model):
     ACTION_CHOICES = [
         ("submitted", "承認申請"),
         ("approved", "承認"),
@@ -680,7 +617,7 @@ class AuditEvent(models.Model):
         ]
 
 
-class EntityFieldHistory(models.Model):
+class HistoryDetail(models.Model):
     entity_type = models.CharField("エンティティ種別", max_length=30)
     entity_id = models.CharField("エンティティID", max_length=100)
     field_name = models.CharField("項目名", max_length=100)
@@ -693,8 +630,8 @@ class EntityFieldHistory(models.Model):
         blank=True,
         related_name="entity_field_changes",
     )
-    audit_event = models.ForeignKey(
-        AuditEvent,
+    update_history = models.ForeignKey(
+        UpdateHistory,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,

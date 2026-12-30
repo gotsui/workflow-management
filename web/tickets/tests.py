@@ -8,7 +8,8 @@ from .forms import (
     StageArtifactForm,
 )
 from .models import (
-    ApprovalChain,
+    ApprovalApplication,
+    ApprovalHistory,
     ProcessTemplate,
     ProcessTemplatePhase,
     ProcessTemplatePhaseOutput,
@@ -82,10 +83,10 @@ class ApprovalWorkflowTests(TestCase):
         )
         self.first.refresh_from_db()
         self.assertEqual(self.first.status, "pending_approval")
-        chain = ApprovalChain.objects.get(ticket=self.first)
-        application = chain.applications.get()
+        application = ApprovalApplication.objects.get(stage=self.first)
         self.assertEqual(application.comment, "要件を確定しました")
-        self.assertTrue(application.snapshots.exists())
+        self.assertTrue(application.snapshots)
+        self.assertEqual(application.chain_cycle, 1)
         self.assertTrue(
             self.first.audit_events.filter(action="submitted").exists()
         )
@@ -109,9 +110,13 @@ class ApprovalWorkflowTests(TestCase):
         self.second.refresh_from_db()
         self.assertEqual(self.first.status, "completed")
         self.assertEqual(self.second.status, "in_progress")
-        application = self.first.approval_chains.get().applications.get()
+        application = ApprovalApplication.objects.get(stage=self.first)
         self.assertEqual(application.status, "approved")
-        self.assertEqual(application.review_comment, "承認します")
+        self.assertEqual(application.chain_status, "closed")
+        self.assertEqual(application.chain_closed_reason, "completed")
+        decision = ApprovalHistory.objects.get(application=application)
+        self.assertEqual(decision.decision, "approved")
+        self.assertEqual(decision.comment, "承認します")
 
     def test_reject_closes_chain_and_records_reason(self):
         self.client.login(username="assignee", password="pass")
@@ -125,11 +130,11 @@ class ApprovalWorkflowTests(TestCase):
             {"comment": "要件の不足を修正してください"},
         )
         self.first.refresh_from_db()
-        application = self.first.approval_chains.get().applications.get()
-        chain = application.chain
+        application = ApprovalApplication.objects.get(stage=self.first)
         self.assertEqual(application.status, "rejected")
-        self.assertEqual(application.review_comment, "要件の不足を修正してください")
-        self.assertEqual(chain.status, "open")
+        self.assertEqual(application.chain_status, "open")
+        decision = ApprovalHistory.objects.get(application=application)
+        self.assertEqual(decision.comment, "要件の不足を修正してください")
         self.assertEqual(self.first.status, "rejected")
 
     def test_reviewer_can_return_phase_to_template_target(self):
