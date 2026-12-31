@@ -9,6 +9,7 @@ from django.urls import reverse
 from .tasks import enqueue_gitlab_fork
 from .forms import (
     ProcessTemplatePhaseFormSet,
+    ProcessTemplatePhaseInputFormSet,
     ProcessTemplatePhaseOutputForm,
     ProcessTemplatePhaseOutputFormSet,
     StageArtifactForm,
@@ -23,6 +24,7 @@ from .models import (
     ProjectPhase,
     ProcessTemplate,
     ProcessTemplatePhase,
+    ProcessTemplatePhaseInput,
     ProcessTemplatePhaseOutput,
     StageArtifact,
     ApplicationSnapshotItem,
@@ -87,6 +89,8 @@ class ApprovalWorkflowTests(TestCase):
             version_id="1",
             content_hash="hash-1",
         )
+        self.assignee.is_staff = True
+        self.assignee.save(update_fields=["is_staff"])
         self.client.login(username="assignee", password="pass")
         response = self.client.post(
             reverse("tickets:phase_submit_approval", args=[self.first.id]),
@@ -157,6 +161,7 @@ class ApprovalWorkflowTests(TestCase):
         )
         application = ApprovalApplication.objects.get(stage=self.first)
         self.assertEqual(application.snapshots, [{
+            "artifact_role": "output",
             "kind": "document",
             "output_type": "document_requirements",
             "reference": "node-1",
@@ -599,9 +604,9 @@ class ApprovalWorkflowTests(TestCase):
             instance=self.first.template_phase,
             prefix="outputs",
         )
-        self.assertEqual(formset.extra, 9)
-        self.assertEqual(formset.max_num, 9)
-        self.assertEqual(len(formset.forms), 9)
+        self.assertEqual(formset.extra, 0)
+        self.assertEqual(formset.max_num, 100)
+        self.assertEqual(len(formset.forms), 0)
 
     def test_output_definitions_are_saved_from_template_edit_view(self):
         staff = get_user_model().objects.create_superuser(
@@ -701,6 +706,24 @@ class ApprovalWorkflowTests(TestCase):
         self.assertTrue(form.is_valid(), form.errors)
         self.assertEqual(form.cleaned_data["display_name"], "要件定義書")
 
+    def test_template_edit_formsets_use_row_addition_mode(self):
+        phase_formset = ProcessTemplatePhaseFormSet(instance=self.template)
+        output_formset = ProcessTemplatePhaseOutputFormSet(instance=self.first.template_phase)
+        input_formset = ProcessTemplatePhaseInputFormSet(instance=self.first.template_phase)
+        self.assertEqual(phase_formset.extra, 0)
+        self.assertEqual(output_formset.extra, 0)
+        self.assertEqual(input_formset.extra, 0)
+
+        self.assignee.is_staff = True
+        self.assignee.save(update_fields=["is_staff"])
+        self.client.login(username="assignee", password="pass")
+        response = self.client.get(
+            reverse("tickets:process_template_edit", args=[self.template.id])
+        )
+        self.assertContains(response, "工程行を追加")
+        self.assertContains(response, "Output行を追加")
+        self.assertContains(response, "Input行を追加")
+
     def test_output_type_is_selectable_from_fixed_choices(self):
         expected = {
             "document_requirements",
@@ -710,6 +733,7 @@ class ApprovalWorkflowTests(TestCase):
             "build_artifact",
             "mr_develop_to_main",
             "test_report",
+            "test_specification",
             "evidence",
             "upstream_mr",
         }
@@ -725,6 +749,135 @@ class ApprovalWorkflowTests(TestCase):
         }
         self.assertEqual(definition_choices, expected)
         self.assertEqual(artifact_choices, expected)
+
+    def test_stage_artifact_form_shows_only_fields_for_output_type(self):
+        document_form = StageArtifactForm(
+            output_type="document_requirements",
+            show_output_type=False,
+        )
+        self.assertEqual(
+            set(document_form.fields),
+            {"output_type", "alfresco_node_id", "version_id", "content_hash"},
+        )
+
+        mr_form = StageArtifactForm(
+            output_type="mr_develop_to_main",
+            show_output_type=False,
+        )
+        self.assertEqual(
+            set(mr_form.fields),
+            {"output_type", "mr_iid", "mr_url", "commit_sha", "target_project_id"},
+        )
+        specification_form = StageArtifactForm(
+            output_type="test_specification",
+            show_output_type=False,
+        )
+        self.assertEqual(
+            set(specification_form.fields),
+            {"output_type", "alfresco_node_id", "version_id", "content_hash"},
+        )
+
+    def test_auto_inherited_input_is_not_manually_registered_and_is_copied(self):
+        ProcessTemplatePhaseInput.objects.create(
+            template_phase=self.second.template_phase,
+            input_type="document_requirements",
+            display_name="要件定義書",
+            is_required=True,
+            auto_inherit=True,
+        )
+        source = StageArtifact.objects.create(
+            stage=self.first,
+            artifact_role="output",
+            output_type="document_requirements",
+            alfresco_node_id="node-1",
+            version_id="1.0",
+            content_hash="hash-1",
+            status="ready",
+        )
+        self.client.login(username="assignee", password="pass")
+
+        response = self.client.post(
+            reverse("tickets:detail", args=[self.project.id]),
+            {
+                "action": "register_stage_input",
+                "phase_id": self.first.id,
+                f"artifact_{self.first.id}-output_type": "document_requirements",
+                f"artifact_{self.first.id}-alfresco_node_id": "node-manual",
+                f"artifact_{self.first.id}-version_id": "1.0",
+                f"artifact_{self.first.id}-content_hash": "manual",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            StageArtifact.objects.filter(
+                stage=self.first,
+                artifact_role="input",
+                output_type="document_requirements",
+            ).exists()
+        )
+
+        _inherit_module = __import__("tickets.views", fromlist=["_inherit_previous_phase_inputs"])
+        _inherit_module._inherit_previous_phase_inputs(
+            previous_phase=self.first,
+            next_phase=self.second,
+        )
+        inherited = StageArtifact.objects.get(
+            stage=self.second,
+            artifact_role="input",
+            output_type="document_requirements",
+        )
+        self.assertEqual(inherited.alfresco_node_id, source.alfresco_node_id)
+        self.assertEqual(inherited.status, "ready")
+
+    def test_stage_input_registration_and_detail_row(self):
+        ProcessTemplatePhaseInput.objects.create(
+            template_phase=self.first.template_phase,
+            input_type="document_requirements",
+            display_name="要件定義書",
+            is_required=True,
+        )
+        self.client.login(username="assignee", password="pass")
+
+        detail_response = self.client.get(
+            reverse("tickets:detail", args=[self.project.id])
+        )
+        self.assertContains(detail_response, "工程Input登録欄")
+        self.assertContains(detail_response, "未登録")
+
+        response = self.client.post(
+            reverse("tickets:detail", args=[self.project.id]),
+            {
+                "action": "register_stage_input",
+                "phase_id": self.first.id,
+                f"artifact_{self.first.id}-output_type": "document_requirements",
+                f"artifact_{self.first.id}-alfresco_node_id": "node-input",
+                f"artifact_{self.first.id}-version_id": "1.0",
+                f"artifact_{self.first.id}-content_hash": "input-hash",
+            },
+        )
+        self.assertRedirects(response, reverse("tickets:detail", args=[self.project.id]))
+        artifact = StageArtifact.objects.get(
+            stage=self.first,
+            artifact_role="input",
+            output_type="document_requirements",
+        )
+        self.assertEqual(artifact.alfresco_node_id, "node-input")
+
+    def test_detail_shows_required_output_row_before_registration(self):
+        ProcessTemplatePhaseOutput.objects.create(
+            template_phase=self.first.template_phase,
+            output_type="document_requirements",
+            display_name="要件定義書",
+            is_required=True,
+        )
+        self.client.login(username="assignee", password="pass")
+
+        response = self.client.get(reverse("tickets:detail", args=[self.project.id]))
+
+        self.assertContains(response, "要件定義書")
+        self.assertContains(response, "必須")
+        self.assertContains(response, "未登録")
+        self.assertContains(response, "artifact_")
 
     def test_stage_artifact_registration_and_required_output_gate(self):
         definition = ProcessTemplatePhaseOutput.objects.create(
@@ -763,7 +916,7 @@ class ApprovalWorkflowTests(TestCase):
         detail_response = self.client.get(
             reverse("tickets:detail", args=[self.project.id])
         )
-        self.assertContains(detail_response, "Outputを登録・更新")
+        self.assertContains(detail_response, "Output登録欄")
         self.assertContains(
             detail_response,
             f'name="artifact_{self.first.id}-output_type"',

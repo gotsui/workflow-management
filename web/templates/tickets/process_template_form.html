@@ -17,7 +17,7 @@
     {% endif %}
 
     {{ formset.management_form }}
-    <table border="1" cellpadding="6" cellspacing="0">
+    <table id="phases-table" border="1" cellpadding="6" cellspacing="0">
       <thead>
         <tr>
           <th>実施順序</th>
@@ -26,7 +26,7 @@
           <th>削除</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody id="phases-rows" data-formset-prefix="phases">
         {% for pform in formset %}
         <tr>
           <td>
@@ -49,6 +49,15 @@
         {% endfor %}
       </tbody>
     </table>
+    <button type="button" data-add-formset="phases" style="margin-top:8px;">工程行を追加</button>
+    <template id="phases-empty">
+      <tr>
+        <td>{{ formset.empty_form.id }}{{ formset.empty_form.order }}</td>
+        <td>{{ formset.empty_form.phase_type }}</td>
+        <td>{{ formset.empty_form.reject_to_types }}</td>
+        <td>-</td>
+      </tr>
+    </template>
 
     {% if phase_output_formsets %}
     <h2>工程別の必須Output定義</h2>
@@ -60,7 +69,7 @@
           <thead>
             <tr><th>成果物種別</th><th>表示名</th><th>必須</th><th>判定ルール（JSON）</th><th>削除</th></tr>
           </thead>
-          <tbody>
+          <tbody id="{{ output_formset.prefix }}-rows" data-formset-prefix="{{ output_formset.prefix }}">
             {% for oform in output_formset %}
             <tr>
               <td>{{ oform.id }}{{ oform.output_type }}</td>
@@ -72,6 +81,52 @@
             {% endfor %}
           </tbody>
         </table>
+        <button type="button" data-add-formset="{{ output_formset.prefix }}" style="margin-top:8px;">Output行を追加</button>
+        <template id="{{ output_formset.prefix }}-empty">
+          <tr>
+            <td>{{ output_formset.empty_form.id }}{{ output_formset.empty_form.output_type }}</td>
+            <td>{{ output_formset.empty_form.display_name }}</td>
+            <td>{{ output_formset.empty_form.is_required }}</td>
+            <td>{{ output_formset.empty_form.validation_rule }}</td>
+            <td>-</td>
+          </tr>
+        </template>
+      </fieldset>
+    {% endfor %}
+    {% endif %}
+
+    {% if phase_input_formsets %}
+    <h2>工程別のInput定義</h2>
+    {% for input_formset in phase_input_formsets %}
+      <fieldset style="margin: 12px 0; padding: 12px;">
+        <legend>{{ input_formset.instance.order }}. {{ input_formset.instance.get_phase_type_display }}</legend>
+        {{ input_formset.management_form }}
+        <table border="1" cellpadding="6" cellspacing="0">
+          <thead>
+            <tr><th>成果物種別</th><th>表示名</th><th>必須</th><th>自動引継ぎ</th><th>削除</th></tr>
+          </thead>
+          <tbody id="{{ input_formset.prefix }}-rows" data-formset-prefix="{{ input_formset.prefix }}">
+            {% for iform in input_formset %}
+            <tr>
+              <td>{{ iform.id }}{{ iform.input_type }}</td>
+              <td>{{ iform.display_name }}</td>
+              <td>{{ iform.is_required }}</td>
+              <td>{{ iform.auto_inherit }}</td>
+              <td>{% if iform.instance.pk %}{{ iform.DELETE }}{% else %}-{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <button type="button" data-add-formset="{{ input_formset.prefix }}" style="margin-top:8px;">Input行を追加</button>
+        <template id="{{ input_formset.prefix }}-empty">
+          <tr>
+            <td>{{ input_formset.empty_form.id }}{{ input_formset.empty_form.input_type }}</td>
+            <td>{{ input_formset.empty_form.display_name }}</td>
+            <td>{{ input_formset.empty_form.is_required }}</td>
+            <td>{{ input_formset.empty_form.auto_inherit }}</td>
+            <td>-</td>
+          </tr>
+        </template>
       </fieldset>
     {% endfor %}
     {% endif %}
@@ -98,9 +153,35 @@
         }
       }
 
-      document.querySelectorAll('select[name$="-output_type"]').forEach((select) => {
+      function attachDisplayNameSync(root) {
+        root.querySelectorAll('select[name$="-output_type"], select[name$="-input_type"]').forEach((select) => {
         select.addEventListener("change", () => syncDisplayName(select));
         syncDisplayName(select);
+      });
+      }
+
+      attachDisplayNameSync(document);
+
+      document.querySelectorAll("[data-add-formset]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const prefix = button.dataset.addFormset;
+          const template = document.getElementById(prefix + "-empty");
+          const tbody = document.getElementById(prefix + "-rows");
+          const totalForms = document.querySelector(
+            'input[name="' + prefix + '-TOTAL_FORMS"]'
+          );
+          if (!template || !tbody || !totalForms) return;
+
+          const index = Number(totalForms.value);
+          const fragment = template.content.cloneNode(true);
+          const container = document.createElement("tbody");
+          container.appendChild(fragment);
+          const row = container.querySelector("tr");
+          row.innerHTML = row.innerHTML.replaceAll("__prefix__", String(index));
+          tbody.appendChild(row);
+          totalForms.value = String(index + 1);
+          attachDisplayNameSync(row);
+        });
       });
     })();
   </script>

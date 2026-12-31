@@ -4,6 +4,7 @@ from django.forms import BaseInlineFormSet, inlineformset_factory
 from .models import (
     ProcessTemplate,
     ProcessTemplatePhase,
+    ProcessTemplatePhaseInput,
     ProcessTemplatePhaseOutput,
     Project,
     ProjectMember,
@@ -233,7 +234,60 @@ class ProcessTemplatePhaseOutputForm(forms.ModelForm):
         return cleaned_data
 
 
+class ProcessTemplatePhaseInputForm(forms.ModelForm):
+    class Meta:
+        model = ProcessTemplatePhaseInput
+        fields = ("input_type", "display_name", "is_required", "auto_inherit")
+        widgets = {
+            "display_name": forms.TextInput(
+                attrs={"placeholder": "例: 要件定義書"}
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.instance.pk:
+            self.fields["input_type"].required = False
+            self.fields["display_name"].required = False
+            self.fields["is_required"].initial = False
+
+    def clean(self):
+        cleaned_data = super().clean()
+        input_type = cleaned_data.get("input_type")
+        display_name = (cleaned_data.get("display_name") or "").strip()
+        if not input_type and not display_name:
+            return cleaned_data
+        if not input_type:
+            self.add_error("input_type", "成果物種別を選択してください。")
+        if not display_name and input_type:
+            cleaned_data["display_name"] = dict(
+                ProcessTemplatePhaseInput.OUTPUT_TYPE_CHOICES
+            ).get(input_type, "")
+        if not cleaned_data.get("display_name"):
+            self.add_error("display_name", "表示名を入力してください。")
+        return cleaned_data
+
+
 class StageArtifactForm(forms.ModelForm):
+    OUTPUT_FIELDS = {
+        "document_requirements": ("alfresco_node_id", "version_id", "content_hash"),
+        "document_basic_design": ("alfresco_node_id", "version_id", "content_hash"),
+        "document_detail_design": ("alfresco_node_id", "version_id", "content_hash"),
+        "test_report": ("alfresco_node_id", "version_id", "content_hash"),
+        "test_specification": ("alfresco_node_id", "version_id", "content_hash"),
+        "source_code": ("commit_sha",),
+        "build_artifact": (
+            "commit_sha",
+            "pipeline_id",
+            "pipeline_url",
+            "artifact_uri",
+            "artifact_hash",
+        ),
+        "mr_develop_to_main": ("mr_iid", "mr_url", "commit_sha", "target_project_id"),
+        "upstream_mr": ("mr_iid", "mr_url", "commit_sha", "target_project_id"),
+        "evidence": ("artifact_uri", "artifact_hash", "pipeline_id", "pipeline_url"),
+    }
+
     class Meta:
         model = StageArtifact
         fields = (
@@ -257,10 +311,32 @@ class StageArtifactForm(forms.ModelForm):
             ),
         }
 
-    def __init__(self, *args, output_choices=None, **kwargs):
+    def __init__(self, *args, output_choices=None, output_type=None, show_output_type=True, **kwargs):
         super().__init__(*args, **kwargs)
         if output_choices is not None:
             self.fields["output_type"].choices = [("", "---------"), *output_choices]
+        self.show_output_type = show_output_type
+
+        if not output_type and args:
+            prefix = self.prefix
+            if prefix:
+                output_type = args[0].get(f"{prefix}-output_type")
+            else:
+                output_type = args[0].get("output_type")
+        if not output_type and self.instance and self.instance.output_type:
+            output_type = self.instance.output_type
+        if not output_type:
+            output_type = kwargs.get("initial", {}).get("output_type")
+
+        if output_type:
+            self.initial["output_type"] = output_type
+            self.fields["output_type"].initial = output_type
+            relevant_fields = set(self.OUTPUT_FIELDS.get(output_type, ("metadata",)))
+            for field_name in list(self.fields):
+                if field_name not in {"output_type", *relevant_fields}:
+                    del self.fields[field_name]
+            if not show_output_type:
+                self.fields["output_type"].disabled = True
 
 
 class ProcessTemplatePhaseForm(forms.ModelForm):
@@ -342,7 +418,7 @@ ProcessTemplatePhaseFormSet = inlineformset_factory(
     form=ProcessTemplatePhaseForm,
     formset=BaseProcessTemplatePhaseFormSet,
     fk_name="template",
-    extra=7,
+    extra=0,
     can_delete=True,
 )
 
@@ -352,7 +428,34 @@ ProcessTemplatePhaseOutputFormSet = inlineformset_factory(
     form=ProcessTemplatePhaseOutputForm,
     formset=BaseProcessTemplatePhaseOutputFormSet,
     fk_name="template_phase",
-    extra=9,
-    max_num=9,
+    extra=0,
+    max_num=100,
+    can_delete=True,
+)
+
+
+class BaseProcessTemplatePhaseInputFormSet(BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        input_types = set()
+        for form in self.forms:
+            if not form.cleaned_data or form.cleaned_data.get("DELETE"):
+                continue
+            input_type = form.cleaned_data.get("input_type")
+            if not input_type:
+                continue
+            if input_type in input_types:
+                raise forms.ValidationError("同じ成果物種別が重複しています。")
+            input_types.add(input_type)
+
+
+ProcessTemplatePhaseInputFormSet = inlineformset_factory(
+    ProcessTemplatePhase,
+    ProcessTemplatePhaseInput,
+    form=ProcessTemplatePhaseInputForm,
+    formset=BaseProcessTemplatePhaseInputFormSet,
+    fk_name="template_phase",
+    extra=0,
+    max_num=100,
     can_delete=True,
 )

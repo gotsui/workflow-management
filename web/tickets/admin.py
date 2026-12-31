@@ -11,6 +11,7 @@ from .models import (
     PhaseMember,
     ProcessTemplate,
     ProcessTemplatePhase,
+    ProcessTemplatePhaseInput,
     ProcessTemplatePhaseOutput,
     Project,
     ProjectMember,
@@ -35,6 +36,7 @@ admin.site.register(ApplicationSnapshotItem)
 admin.site.register(ApprovalHistory)
 admin.site.register(UpdateHistory)
 admin.site.register(ProcessTemplatePhaseOutput)
+admin.site.register(ProcessTemplatePhaseInput)
 admin.site.register(StageArtifact)
 admin.site.register(MergeRequestTracking)
 admin.site.register(HistoryDetail)

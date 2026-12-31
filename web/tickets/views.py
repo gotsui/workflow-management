@@ -16,6 +16,7 @@ from django.views.decorators.http import require_POST
 from .forms import (
     ProcessTemplateForm,
     ProcessTemplatePhaseFormSet,
+    ProcessTemplatePhaseInputFormSet,
     ProcessTemplatePhaseOutputForm,
     ProcessTemplatePhaseOutputFormSet,
     ProjectAssigneesForm,
@@ -33,6 +34,7 @@ from .models import (
     PhaseMember,
     ProcessTemplate,
     ProcessTemplatePhase,
+    ProcessTemplatePhaseInput,
     ProcessTemplatePhaseOutput,
     Project,
     ProjectMember,
@@ -88,6 +90,44 @@ def _get_open_chain_cycle(phase: ProjectPhase) -> int:
     return latest_cycle + 1
 
 
+def _inherit_previous_phase_inputs(*, previous_phase: ProjectPhase, next_phase: ProjectPhase) -> None:
+    if not next_phase.template_phase:
+        return
+    definitions = next_phase.template_phase.input_definitions.filter(auto_inherit=True)
+    for definition in definitions:
+        source = previous_phase.stage_artifacts.filter(
+            artifact_role="output",
+            output_type=definition.input_type,
+        ).first()
+        if not source:
+            continue
+        source_fields = {
+            field.name: getattr(source, field.name)
+            for field in source._meta.fields
+            if field.name not in (
+                "id",
+                "stage",
+                "artifact_role",
+                "status",
+                "updated_by",
+                "created_at",
+                "updated_at",
+            )
+        }
+        StageArtifact.objects.update_or_create(
+            stage=next_phase,
+            artifact_role="input",
+            output_type=definition.input_type,
+            defaults={
+                **source_fields,
+                "stage": next_phase,
+                "artifact_role": "input",
+                "status": "ready",
+                "updated_by": source.updated_by,
+            },
+        )
+
+
 def _snapshot_application(phase: ProjectPhase) -> list[dict]:
     project = phase.project
     snapshots = []
@@ -105,8 +145,9 @@ def _snapshot_application(phase: ProjectPhase) -> list[dict]:
             seen.add(key)
             snapshots.append(snapshot)
 
-    for artifact in phase.stage_artifacts.all():
+    for artifact in phase.stage_artifacts.filter(artifact_role="output"):
         add_snapshot({
+            "artifact_role": artifact.artifact_role,
             "kind": (
                 "document" if artifact.output_type.startswith("document")
                 or artifact.output_type.startswith("test_report")
@@ -242,7 +283,10 @@ def project_detail_view(request, project_id: int):
     )
     submitted_artifact_form = None
 
-    if request.method == "POST" and request.POST.get("action") == "register_stage_artifact":
+    if request.method == "POST" and request.POST.get("action") in (
+        "register_stage_input",
+        "register_stage_artifact",
+    ):
         phase_id = request.POST.get("phase_id")
         phase = get_object_or_404(
             ProjectPhase,
@@ -251,35 +295,65 @@ def project_detail_view(request, project_id: int):
             status__in=("in_progress", "rejected"),
         )
         if not (request.user.is_staff or phase.assignees.filter(pk=request.user.pk).exists() or project.assignees.filter(pk=request.user.pk).exists()):
-            return HttpResponseForbidden("この工程のOutput登録権限がありません。")
-        available_output_types = set(
-            phase.template_phase.output_definitions.values_list("output_type", flat=True)
-            if phase.template_phase else []
+            return HttpResponseForbidden("この工程のInput/Output登録権限がありません。")
+        artifact_role = (
+            "input"
+            if request.POST.get("action") == "register_stage_input"
+            else "output"
         )
+        if artifact_role == "input":
+            available_output_types = set(
+                    phase.template_phase.input_definitions.filter(auto_inherit=False).values_list("input_type", flat=True)
+                    if phase.template_phase else []
+                )
+        else:
+            available_output_types = set(
+                phase.template_phase.output_definitions.values_list("output_type", flat=True)
+                if phase.template_phase else []
+            )
         output_choices = [
             choice for choice in StageArtifactForm().fields["output_type"].choices
             if choice[0] in available_output_types
         ]
+        output_type = request.POST.get(f"artifact_{phase.id}-output_type")
+        if output_type not in available_output_types:
+            return HttpResponseBadRequest("この工程では指定された成果物種別を登録できません。")
         submitted_artifact_form = StageArtifactForm(
             request.POST,
             prefix=f"artifact_{phase.id}",
             output_choices=output_choices or None,
+            output_type=output_type,
         )
         if submitted_artifact_form.is_valid():
             values = submitted_artifact_form.cleaned_data
-            definition = (
-                phase.template_phase.output_definitions.filter(output_type=values["output_type"]).first()
-                if phase.template_phase else None
-            )
+            if artifact_role == "input":
+                definition = (
+                    phase.template_phase.input_definitions.filter(input_type=values["output_type"]).first()
+                    if phase.template_phase else None
+                )
+                validation_rule = None
+            else:
+                definition = (
+                    phase.template_phase.output_definitions.filter(output_type=values["output_type"]).first()
+                    if phase.template_phase else None
+                )
+                validation_rule = definition.validation_rule if definition else None
             candidate = StageArtifact(stage=phase, **values)
             artifact_status = (
-                "ready" if candidate.is_complete(definition.validation_rule if definition else None)
+                "ready" if artifact_role == "input" or candidate.is_complete(validation_rule)
                 else "draft"
             )
             StageArtifact.objects.update_or_create(
                 stage=phase,
                 output_type=values["output_type"],
-                defaults={**values, "stage": phase, "updated_by": request.user, "status": artifact_status},
+                artifact_role=artifact_role,
+                defaults={
+                    **values,
+                    "stage": phase,
+                    "artifact_role": artifact_role,
+                    "updated_by": request.user,
+                    "status": artifact_status,
+                },
             )
             return redirect("tickets:detail", project_id=project.id)
 
@@ -356,21 +430,74 @@ def project_detail_view(request, project_id: int):
                 else ProjectAssigneesForm(instance=phase)
             ),
         })
-        output_types = set(
-            phase.template_phase.output_definitions.values_list("output_type", flat=True)
+        output_definitions = list(
+            phase.template_phase.output_definitions.all()
             if phase.template_phase else []
         )
-        output_choices = [
-            choice for choice in StageArtifactForm().fields["output_type"].choices
-            if choice[0] in output_types
-        ]
+        artifact_rows = []
+        for definition in output_definitions:
+            artifact = phase.stage_artifacts.filter(
+                artifact_role="output",
+                output_type=definition.output_type,
+            ).first()
+            row_prefix = f"artifact_{phase.id}"
+            if (
+                submitted_artifact_form
+                and submitted_artifact_form.prefix == f"artifact_{phase.id}"
+                and request.POST.get(f"artifact_{phase.id}-output_type") == definition.output_type
+            ):
+                row_form = submitted_artifact_form
+            else:
+                row_form = StageArtifactForm(
+                    instance=artifact,
+                    prefix=row_prefix,
+                    output_type=definition.output_type,
+                    show_output_type=False,
+                )
+            artifact_rows.append({
+                "definition": definition,
+                "artifact": artifact,
+                "form": row_form,
+                "prefix": row_prefix,
+            })
+        input_definitions = list(
+            phase.template_phase.input_definitions.all()
+            if phase.template_phase else []
+        )
+        input_rows = []
+        for definition in input_definitions:
+            artifact = phase.stage_artifacts.filter(
+                artifact_role="input",
+                output_type=definition.input_type,
+            ).first()
+            row_prefix = f"artifact_{phase.id}"
+            if not definition.auto_inherit and (
+                submitted_artifact_form
+                and submitted_artifact_form.prefix == f"artifact_{phase.id}"
+                and request.POST.get("action") == "register_stage_input"
+                and request.POST.get(f"artifact_{phase.id}-output_type") == definition.input_type
+            ):
+                row_form = submitted_artifact_form
+            elif not definition.auto_inherit:
+                row_form = StageArtifactForm(
+                    instance=artifact,
+                    prefix=row_prefix,
+                    output_type=definition.input_type,
+                    show_output_type=False,
+                )
+            else:
+                row_form = None
+            input_rows.append({
+                "definition": definition,
+                "artifact": artifact,
+                "form": row_form,
+                "prefix": row_prefix,
+            })
         phase_artifact_forms.append({
             "phase": phase,
-            "form": (
-                submitted_artifact_form
-                if submitted_artifact_form and submitted_artifact_form.prefix == f"artifact_{phase.id}"
-                else StageArtifactForm(prefix=f"artifact_{phase.id}", output_choices=output_choices or None)
-            ),
+            "form": submitted_artifact_form,
+            "rows": artifact_rows,
+            "input_rows": input_rows,
         })
         required_outputs_by_phase[phase.id] = list(
             phase.template_phase.output_definitions.filter(is_required=True)
@@ -445,9 +572,23 @@ def phase_submit_approval_view(request, phase_id: int):
     )
     missing_output_types = []
     for definition in required_outputs:
-        artifact = phase.stage_artifacts.filter(output_type=definition.output_type).first()
+        artifact = phase.stage_artifacts.filter(
+            artifact_role="output",
+            output_type=definition.output_type,
+        ).first()
         if not artifact or not artifact.is_complete(definition.validation_rule):
             missing_output_types.append(definition.display_name)
+    required_inputs = (
+        phase.template_phase.input_definitions.filter(is_required=True)
+        if phase.template_phase else []
+    )
+    for definition in required_inputs:
+        artifact = phase.stage_artifacts.filter(
+            artifact_role="input",
+            output_type=definition.input_type,
+        ).first()
+        if not artifact:
+            missing_output_types.append(f"{definition.display_name}（Input）")
     if missing_output_types:
         return HttpResponseForbidden("必須Outputに必要な情報が不足しています: " + ", ".join(missing_output_types))
 
@@ -555,6 +696,7 @@ def phase_approve_view(request, phase_id: int):
             sibling.status = "in_progress"
             sibling.started_at = timezone.now()
             sibling.save(update_fields=["status", "started_at"])
+            _inherit_previous_phase_inputs(previous_phase=phase, next_phase=sibling)
             UpdateHistory.objects.create(actor=request.user, project=project, stage=sibling, action="phase_started", detail={"previous_phase_id": phase.id})
             next_started = True
             break
@@ -728,6 +870,7 @@ def gitlab_webhook_view(request):
                 StageArtifact.objects.update_or_create(
                     stage=phase,
                     output_type="source_code",
+                    artifact_role="output",
                     defaults={
                         "commit_sha": commit_sha,
                         "status": source_artifact.status,
@@ -757,6 +900,7 @@ def gitlab_webhook_view(request):
                 StageArtifact.objects.update_or_create(
                     stage=phase,
                     output_type="build_artifact",
+                    artifact_role="output",
                     defaults={
                         "commit_sha": commit_sha,
                         "pipeline_id": pipeline_id,
@@ -834,6 +978,7 @@ def gitlab_webhook_view(request):
             existing_artifact = StageArtifact.objects.filter(
                 stage=phase,
                 output_type="mr_develop_to_main",
+                artifact_role="output",
             ).first()
             update_artifact = action not in ("close", "merge") or (
                 existing_artifact and existing_artifact.mr_iid == attrs["iid"]
@@ -868,6 +1013,7 @@ def gitlab_webhook_view(request):
             StageArtifact.objects.update_or_create(
                 stage=phase,
                 output_type="mr_develop_to_main",
+                artifact_role="output",
                 defaults={
                     "mr_iid": artifact.mr_iid,
                     "mr_url": artifact.mr_url,
@@ -893,6 +1039,7 @@ def gitlab_webhook_view(request):
                 StageArtifact.objects.update_or_create(
                     stage=phase,
                     output_type="source_code",
+                    artifact_role="output",
                     defaults={
                         "commit_sha": commit_sha,
                         "status": source_artifact.status,
@@ -1073,6 +1220,7 @@ def process_template_edit_view(request, template_id: int):
         if form.is_valid() and formset.is_valid():
             _save_template_with_phases(form, formset)
             saved_output_formsets = []
+            saved_input_formsets = []
             for phase in template.phases.all():
                 prefix = f"outputs_{phase.pk}"
                 output_formset = ProcessTemplatePhaseOutputFormSet(
@@ -1081,8 +1229,19 @@ def process_template_edit_view(request, template_id: int):
                     prefix=prefix,
                 )
                 saved_output_formsets.append(output_formset)
+                input_prefix = f"inputs_{phase.pk}"
+                if f"{input_prefix}-TOTAL_FORMS" in request.POST:
+                    input_formset = ProcessTemplatePhaseInputFormSet(
+                        request.POST,
+                        instance=phase,
+                        prefix=input_prefix,
+                    )
+                    saved_input_formsets.append(input_formset)
 
-            if all(output_formset.is_valid() for output_formset in saved_output_formsets):
+            if (
+                all(output_formset.is_valid() for output_formset in saved_output_formsets)
+                and all(input_formset.is_valid() for input_formset in saved_input_formsets)
+            ):
                 for output_formset in saved_output_formsets:
                     phase = output_formset.instance
                     desired_outputs = {}
@@ -1106,14 +1265,46 @@ def process_template_edit_view(request, template_id: int):
                             output_type=output_type,
                             **values,
                         )
+                for input_formset in saved_input_formsets:
+                    phase = input_formset.instance
+                    desired_inputs = {}
+                    for form in input_formset.forms:
+                        cleaned_data = form.cleaned_data
+                        if not cleaned_data or cleaned_data.get("DELETE"):
+                            continue
+                        input_type = cleaned_data.get("input_type")
+                        if not input_type:
+                            continue
+                        desired_inputs[input_type] = {
+                            "display_name": cleaned_data["display_name"],
+                            "is_required": cleaned_data["is_required"],
+                            "auto_inherit": cleaned_data["auto_inherit"],
+                        }
+
+                    phase.input_definitions.all().delete()
+                    for input_type, values in desired_inputs.items():
+                        ProcessTemplatePhaseInput.objects.create(
+                            template_phase=phase,
+                            input_type=input_type,
+                            **values,
+                        )
                 return redirect("tickets:manage")
             phase_output_formsets = saved_output_formsets
+            phase_input_formsets = saved_input_formsets
         else:
             phase_output_formsets = [
                 ProcessTemplatePhaseOutputFormSet(
                     request.POST,
                     instance=phase,
                     prefix=f"outputs_{phase.pk}",
+                )
+                for phase in template.phases.all()
+            ]
+            phase_input_formsets = [
+                ProcessTemplatePhaseInputFormSet(
+                    request.POST,
+                    instance=phase,
+                    prefix=f"inputs_{phase.pk}",
                 )
                 for phase in template.phases.all()
             ]
@@ -1127,6 +1318,13 @@ def process_template_edit_view(request, template_id: int):
             )
             for phase in template.phases.all()
         ]
+        phase_input_formsets = [
+            ProcessTemplatePhaseInputFormSet(
+                instance=phase,
+                prefix=f"inputs_{phase.pk}",
+            )
+            for phase in template.phases.all()
+        ]
 
     return render(
         request,
@@ -1135,6 +1333,7 @@ def process_template_edit_view(request, template_id: int):
             "form": form,
             "formset": formset,
             "phase_output_formsets": phase_output_formsets,
+            "phase_input_formsets": phase_input_formsets,
             "template": template,
             "is_edit": True,
         },

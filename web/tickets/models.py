@@ -112,6 +112,7 @@ class ProcessTemplatePhaseOutput(models.Model):
         ("build_artifact", "ビルド成果物"),
         ("mr_develop_to_main", "MR（develop → main）"),
         ("test_report", "テスト結果報告書"),
+        ("test_specification", "テスト仕様書"),
         ("evidence", "エビデンス"),
         ("upstream_mr", "本流リポジトリMR"),
     ]
@@ -139,6 +140,36 @@ class ProcessTemplatePhaseOutput(models.Model):
             models.UniqueConstraint(
                 fields=["template_phase", "output_type"],
                 name="uniq_template_phase_output_type",
+            )
+        ]
+
+
+class ProcessTemplatePhaseInput(models.Model):
+    OUTPUT_TYPE_CHOICES = ProcessTemplatePhaseOutput.OUTPUT_TYPE_CHOICES
+
+    template_phase = models.ForeignKey(
+        ProcessTemplatePhase,
+        on_delete=models.CASCADE,
+        related_name="input_definitions",
+        verbose_name="テンプレート工程",
+    )
+    input_type = models.CharField(
+        "成果物種別",
+        max_length=50,
+        choices=OUTPUT_TYPE_CHOICES,
+    )
+    is_required = models.BooleanField("必須", default=False)
+    auto_inherit = models.BooleanField("前工程から自動引継ぎ", default=False)
+    display_name = models.CharField("表示名", max_length=100)
+
+    class Meta:
+        verbose_name = "工程Input"
+        verbose_name_plural = "工程Input"
+        ordering = ["template_phase", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["template_phase", "input_type"],
+                name="uniq_template_phase_input_type",
             )
         ]
 
@@ -321,6 +352,10 @@ class PhaseMember(models.Model):
 
 class StageArtifact(models.Model):
     OUTPUT_TYPE_CHOICES = ProcessTemplatePhaseOutput.OUTPUT_TYPE_CHOICES
+    ARTIFACT_ROLE_CHOICES = [
+        ("input", "Input"),
+        ("output", "Output"),
+    ]
 
     STATUS_CHOICES = [
         ("draft", "作業中"),
@@ -338,6 +373,12 @@ class StageArtifact(models.Model):
         "成果物種別",
         max_length=50,
         choices=OUTPUT_TYPE_CHOICES,
+    )
+    artifact_role = models.CharField(
+        "成果物区分",
+        max_length=10,
+        choices=ARTIFACT_ROLE_CHOICES,
+        default="output",
     )
     alfresco_node_id = models.CharField("AlfrescoノードID", max_length=200, blank=True)
     version_id = models.CharField("文書バージョンID", max_length=200, blank=True)
@@ -368,8 +409,8 @@ class StageArtifact(models.Model):
         ordering = ["stage", "output_type"]
         constraints = [
             models.UniqueConstraint(
-                fields=["stage", "output_type"],
-                name="uniq_stage_artifact_output",
+                fields=["stage", "artifact_role", "output_type"],
+                name="uniq_stage_artifact_role_output",
             )
         ]
 
@@ -379,6 +420,7 @@ class StageArtifact(models.Model):
             "document_basic_design": ("alfresco_node_id", "version_id", "content_hash"),
             "document_detail_design": ("alfresco_node_id", "version_id", "content_hash"),
             "test_report": ("alfresco_node_id", "version_id", "content_hash"),
+            "test_specification": ("alfresco_node_id", "version_id", "content_hash"),
             "source_code": ("commit_sha",),
             "build_artifact": ("commit_sha",),
             "mr_develop_to_main": ("mr_iid", "mr_url", "commit_sha"),
