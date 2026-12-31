@@ -53,6 +53,26 @@ PROJECT_PATH_RE = re.compile(r"^ticket-(\d+)$")
 staff_required = user_passes_test(lambda u: u.is_staff)
 
 
+def _get_project_for_gitlab_webhook(project_data: dict, fallback_slug: str = "") -> Project | None:
+    projects = Project.objects.select_for_update()
+    gitlab_project_id = project_data.get("id")
+    if gitlab_project_id:
+        project = projects.filter(forked_project_id=gitlab_project_id).first()
+        if project:
+            return project
+
+    web_url = (project_data.get("web_url") or "").rstrip("/")
+    if web_url:
+        project = projects.filter(forked_url=web_url).first()
+        if project:
+            return project
+
+    match = PROJECT_PATH_RE.match(fallback_slug)
+    if match:
+        return projects.filter(pk=int(match.group(1))).first()
+    return None
+
+
 def _get_open_chain_cycle(phase: ProjectPhase) -> int:
     chain = (
         ApprovalApplication.objects.filter(stage=phase, chain_status="open")
@@ -75,7 +95,6 @@ def _snapshot_application(phase: ProjectPhase) -> list[dict]:
 
     def add_snapshot(snapshot: dict) -> None:
         key = (
-            snapshot.get("kind"),
             snapshot.get("output_type"),
             snapshot.get("reference"),
             snapshot.get("commit_sha"),
@@ -669,12 +688,87 @@ def gitlab_webhook_view(request):
     attrs = payload.get("object_attributes") or {}
 
     if object_kind == "pipeline":
-        match = PROJECT_PATH_RE.match(project_slug)
-        if not match:
-            return JsonResponse({"ignored": True, "reason": "not ticket project"})
+        project = _get_project_for_gitlab_webhook(project_data, project_slug)
+        if not project:
+            return JsonResponse({"ignored": True, "reason": "project not found"})
+        if attrs.get("ref") == "develop":
+            phase = project.phases.select_for_update().filter(
+                template_phase__phase_type="coding",
+            ).first()
+            if not phase or not phase.template_phase_id:
+                return JsonResponse({"ignored": True, "reason": "coding phase not found"})
+
+            pipeline_status = attrs.get("status")
+            pipeline_id = attrs.get("id")
+            commit_sha = attrs.get("sha", "")
+            pipeline_url = attrs.get("url", "")
+            web_url = project_data.get("web_url", "").rstrip("/")
+            if not pipeline_url and web_url and pipeline_id:
+                pipeline_url = f"{web_url}/-/pipelines/{pipeline_id}"
+            artifact_uri = (
+                f"{web_url}/-/pipelines/{pipeline_id}/builds"
+                if web_url and pipeline_id
+                else pipeline_url
+            )
+
+            source_definition = phase.template_phase.output_definitions.filter(
+                output_type="source_code",
+            ).first()
+            if source_definition and commit_sha:
+                source_artifact = StageArtifact(
+                    stage=phase,
+                    output_type="source_code",
+                    commit_sha=commit_sha,
+                )
+                source_artifact.status = (
+                    "ready"
+                    if source_artifact.is_complete(source_definition.validation_rule)
+                    else "draft"
+                )
+                StageArtifact.objects.update_or_create(
+                    stage=phase,
+                    output_type="source_code",
+                    defaults={
+                        "commit_sha": commit_sha,
+                        "status": source_artifact.status,
+                    },
+                )
+
+            build_definition = phase.template_phase.output_definitions.filter(
+                output_type="build_artifact",
+            ).first()
+            if build_definition:
+                build_artifact = StageArtifact(
+                    stage=phase,
+                    output_type="build_artifact",
+                    commit_sha=commit_sha,
+                    pipeline_id=pipeline_id,
+                    pipeline_url=pipeline_url,
+                    artifact_uri=artifact_uri,
+                )
+                build_artifact.status = (
+                    "ready"
+                    if pipeline_status == "success"
+                    and build_artifact.is_complete(build_definition.validation_rule)
+                    else "invalid"
+                    if pipeline_status in ("failed", "canceled")
+                    else "draft"
+                )
+                StageArtifact.objects.update_or_create(
+                    stage=phase,
+                    output_type="build_artifact",
+                    defaults={
+                        "commit_sha": commit_sha,
+                        "pipeline_id": pipeline_id,
+                        "pipeline_url": pipeline_url,
+                        "artifact_uri": artifact_uri,
+                        "status": build_artifact.status,
+                    },
+                )
+            return JsonResponse({"ok": True})
+
         if attrs.get("ref") != "main":
             return JsonResponse({"ignored": True, "reason": "not main pipeline"})
-        project = Project.objects.select_for_update().get(pk=int(match.group(1)))
         mr = MergeRequestTracking.objects.select_for_update().filter(project=project, purpose="develop_to_main").order_by("-id").first()
         if not mr:
             return JsonResponse({"ignored": True, "reason": "no fork_main output"})
@@ -703,27 +797,119 @@ def gitlab_webhook_view(request):
     source_branch = attrs.get("source_branch", "")
     target_branch = attrs.get("target_branch", "")
 
-    if source_branch == "develop" and target_branch == "main" and attrs.get("source_project_id") == attrs.get("target_project_id") and action in ("open", "reopen"):
-        match = PROJECT_PATH_RE.match(project_slug)
-        if not match:
-            return JsonResponse({"ignored": True})
-        project = Project.objects.select_for_update().get(pk=int(match.group(1)))
+    if (
+        source_branch == "develop"
+        and target_branch == "main"
+        and attrs.get("source_project_id") == attrs.get("target_project_id")
+        and action in ("open", "reopen", "update", "close", "merge")
+    ):
+        project = _get_project_for_gitlab_webhook(project_data, project_slug)
+        if not project:
+            return JsonResponse({"ignored": True, "reason": "project not found"})
+        phase = project.phases.filter(template_phase__phase_type="coding").first()
+        last_commit = attrs.get("last_commit") or {}
+        commit_sha = (
+            last_commit.get("id", "")
+            if isinstance(last_commit, dict)
+            else ""
+        ) or attrs.get("last_commit_sha", "") or attrs.get("sha", "")
+        mr_status = {
+            "close": "closed",
+            "merge": "merged",
+        }.get(action, "opened")
         MergeRequestTracking.objects.update_or_create(
             project=project,
             purpose="develop_to_main",
             mr_iid=attrs["iid"],
-            defaults={"target_project_id": attrs["target_project_id"], "mr_url": attrs.get("url", ""), "status": "opened", "source_project_id": attrs.get("source_project_id")},
+            defaults={
+                "stage": phase,
+                "target_project_id": attrs["target_project_id"],
+                "mr_url": attrs.get("url", ""),
+                "head_commit_sha": commit_sha,
+                "status": mr_status,
+                "source_project_id": attrs.get("source_project_id"),
+            },
         )
+        if phase:
+            existing_artifact = StageArtifact.objects.filter(
+                stage=phase,
+                output_type="mr_develop_to_main",
+            ).first()
+            update_artifact = action not in ("close", "merge") or (
+                existing_artifact and existing_artifact.mr_iid == attrs["iid"]
+            )
+        else:
+            existing_artifact = None
+            update_artifact = False
+
+        if phase and update_artifact:
+            definition = (
+                phase.template_phase.output_definitions.filter(
+                    output_type="mr_develop_to_main",
+                ).first()
+                if phase.template_phase_id
+                else None
+            )
+            artifact = StageArtifact(
+                stage=phase,
+                output_type="mr_develop_to_main",
+                mr_iid=attrs["iid"],
+                mr_url=attrs.get("url", ""),
+                target_project_id=attrs["target_project_id"],
+                commit_sha=commit_sha,
+            )
+            artifact.status = "invalid" if action == "close" else (
+                "ready"
+                if artifact.is_complete(
+                    definition.validation_rule if definition else None
+                )
+                else "draft"
+            )
+            StageArtifact.objects.update_or_create(
+                stage=phase,
+                output_type="mr_develop_to_main",
+                defaults={
+                    "mr_iid": artifact.mr_iid,
+                    "mr_url": artifact.mr_url,
+                    "target_project_id": artifact.target_project_id,
+                    "commit_sha": artifact.commit_sha,
+                    "status": artifact.status,
+                },
+            )
+            source_definition = phase.template_phase.output_definitions.filter(
+                output_type="source_code",
+            ).first()
+            if source_definition and commit_sha:
+                source_artifact = StageArtifact(
+                    stage=phase,
+                    output_type="source_code",
+                    commit_sha=commit_sha,
+                )
+                source_artifact.status = (
+                    "ready"
+                    if source_artifact.is_complete(source_definition.validation_rule)
+                    else "draft"
+                )
+                StageArtifact.objects.update_or_create(
+                    stage=phase,
+                    output_type="source_code",
+                    defaults={
+                        "commit_sha": commit_sha,
+                        "status": source_artifact.status,
+                    },
+                )
         return JsonResponse({"ok": True})
 
     if source_branch == "main" and target_branch == "develop" and attrs.get("source_project_id") != attrs.get("target_project_id") and action in ("open", "reopen", "merge"):
         source = attrs.get("source") or {}
         src_path = source.get("path_with_namespace", "")
         src_slug = src_path.rsplit("/", 1)[-1] if src_path else source.get("name", "")
-        match = PROJECT_PATH_RE.match(src_slug)
-        if not match:
-            return JsonResponse({"ignored": True})
-        project = Project.objects.select_for_update().get(pk=int(match.group(1)))
+        project = _get_project_for_gitlab_webhook(
+            source,
+            src_slug,
+        )
+        if not project:
+            return JsonResponse({"ignored": True, "reason": "source project not found"})
         MergeRequestTracking.objects.update_or_create(
             project=project,
             purpose="upstream_develop",

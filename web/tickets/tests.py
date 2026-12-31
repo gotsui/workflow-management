@@ -1,8 +1,12 @@
+import json
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.http import QueryDict
 from django.test import TestCase
 from django.urls import reverse
 
+from .tasks import enqueue_gitlab_fork
 from .forms import (
     ProcessTemplatePhaseFormSet,
     ProcessTemplatePhaseOutputForm,
@@ -12,6 +16,7 @@ from .forms import (
 from .models import (
     ApprovalApplication,
     ApprovalHistory,
+    MergeRequestTracking,
     Project,
     ProjectMember,
     PhaseMember,
@@ -21,6 +26,7 @@ from .models import (
     ProcessTemplatePhaseOutput,
     StageArtifact,
     ApplicationSnapshotItem,
+    UpstreamRepository,
 )
 
 
@@ -101,6 +107,34 @@ class ApprovalWorkflowTests(TestCase):
             self.first.stage_update_histories.filter(action="submitted").exists()
         )
 
+    def test_gitlab_fork_task_uses_project_id(self):
+        repository = UpstreamRepository.objects.create(
+            name="本流",
+            gitlab_url="http://gitlab.example.test/project",
+            gitlab_project_id=101,
+        )
+        project = Project.objects.create(
+            title="Fork案件",
+            reporter=self.assignee,
+            upstream_repository=repository,
+            target_namespace="fork-group",
+        )
+
+        with patch("tickets.tasks.celery_app.send_task") as send_task:
+            with self.captureOnCommitCallbacks(execute=True):
+                enqueue_gitlab_fork(project)
+
+        send_task.assert_called_once_with(
+            "fork_gitlab_project",
+            kwargs={
+                "project_id": project.id,
+                "source_project": "101",
+                "target_namespace": "fork-group",
+                "target_path": f"ticket-{project.id}",
+                "assignees": [],
+            },
+        )
+
     def test_submit_snapshot_has_only_registered_requirements_document(self):
         StageArtifact.objects.create(
             stage=self.first,
@@ -137,6 +171,240 @@ class ApprovalWorkflowTests(TestCase):
             "mr_url": "",
             "parsed_metadata": {},
         }])
+
+    def test_develop_to_main_mr_webhook_registers_manufacturing_output(self):
+        self.project.forked_project_id = 17
+        self.project.forked_url = "https://gitlab.example.test/fork-group/renamed-repo"
+        self.project.save(update_fields=["forked_project_id", "forked_url"])
+        coding_template_phase = ProcessTemplatePhase.objects.create(
+            template=self.template,
+            order=3,
+            phase_type="coding",
+        )
+        coding_phase = ProjectPhase.objects.create(
+            project=self.project,
+            template_phase=coding_template_phase,
+            phase_type="coding",
+            sequence_no=3,
+            status="in_progress",
+        )
+        PhaseMember.objects.create(
+            phase=coding_phase,
+            user=self.assignee,
+            role="assignee",
+        )
+        ProcessTemplatePhaseOutput.objects.create(
+            template_phase=coding_template_phase,
+            output_type="mr_develop_to_main",
+            display_name="MR（develop → main）",
+        )
+        ProcessTemplatePhaseOutput.objects.create(
+            template_phase=coding_template_phase,
+            output_type="source_code",
+            display_name="ソースコード",
+        )
+        event = {
+            "object_kind": "merge_request",
+            "project": {
+                "id": 17,
+                "path_with_namespace": "fork-group/renamed-repo",
+                "web_url": self.project.forked_url,
+            },
+            "object_attributes": {
+                "action": "open",
+                "source_branch": "develop",
+                "target_branch": "main",
+                "source_project_id": 17,
+                "target_project_id": 17,
+                "iid": 42,
+                "url": "https://gitlab.example.test/project/-/merge_requests/42",
+                "last_commit": {"id": "a" * 40},
+            },
+        }
+
+        with patch.dict("os.environ", {"GITLAB_WEBHOOK_SECRET": "test-secret"}):
+            response = self.client.post(
+                reverse("tickets:gitlab_webhook"),
+                data=json.dumps(event),
+                content_type="application/json",
+                HTTP_X_GITLAB_TOKEN="test-secret",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        artifact = StageArtifact.objects.get(
+            stage=coding_phase,
+            output_type="mr_develop_to_main",
+        )
+        self.assertEqual(artifact.mr_iid, 42)
+        self.assertEqual(artifact.mr_url, event["object_attributes"]["url"])
+        self.assertEqual(artifact.commit_sha, "a" * 40)
+        self.assertEqual(artifact.status, "ready")
+        source_artifact = StageArtifact.objects.get(
+            stage=coding_phase,
+            output_type="source_code",
+        )
+        self.assertEqual(source_artifact.commit_sha, "a" * 40)
+        self.assertEqual(source_artifact.status, "ready")
+        self.assertEqual(
+            MergeRequestTracking.objects.get(
+                project=self.project,
+                purpose="develop_to_main",
+                mr_iid=42,
+            ).stage,
+            coding_phase,
+        )
+
+        event["object_attributes"]["action"] = "update"
+        event["object_attributes"]["last_commit"]["id"] = "b" * 40
+        with patch.dict("os.environ", {"GITLAB_WEBHOOK_SECRET": "test-secret"}):
+            response = self.client.post(
+                reverse("tickets:gitlab_webhook"),
+                data=json.dumps(event),
+                content_type="application/json",
+                HTTP_X_GITLAB_TOKEN="test-secret",
+            )
+        self.assertEqual(response.status_code, 200)
+        artifact.refresh_from_db()
+        self.assertEqual(artifact.commit_sha, "b" * 40)
+        source_artifact.refresh_from_db()
+        self.assertEqual(source_artifact.commit_sha, "b" * 40)
+        self.assertEqual(
+            StageArtifact.objects.filter(
+                stage=coding_phase,
+                output_type="mr_develop_to_main",
+            ).count(),
+            1,
+        )
+
+        self.client.login(username="assignee", password="pass")
+        response = self.client.post(
+            reverse("tickets:phase_submit_approval", args=[coding_phase.id]),
+        )
+        self.assertEqual(response.status_code, 302)
+        application = ApprovalApplication.objects.get(stage=coding_phase)
+        self.assertEqual(len(application.snapshots), 2)
+        self.assertEqual(
+            {snapshot["output_type"] for snapshot in application.snapshots},
+            {"mr_develop_to_main", "source_code"},
+        )
+
+        event["object_attributes"]["action"] = "close"
+        with patch.dict("os.environ", {"GITLAB_WEBHOOK_SECRET": "test-secret"}):
+            response = self.client.post(
+                reverse("tickets:gitlab_webhook"),
+                data=json.dumps(event),
+                content_type="application/json",
+                HTTP_X_GITLAB_TOKEN="test-secret",
+            )
+        self.assertEqual(response.status_code, 200)
+        artifact.refresh_from_db()
+        self.assertEqual(artifact.status, "invalid")
+        self.assertEqual(
+            MergeRequestTracking.objects.get(
+                project=self.project,
+                purpose="develop_to_main",
+                mr_iid=42,
+            ).status,
+            "closed",
+        )
+
+        event["object_attributes"]["action"] = "open"
+        event["object_attributes"]["iid"] = 43
+        event["object_attributes"]["url"] = (
+            "https://gitlab.example.test/project/-/merge_requests/43"
+        )
+        event["object_attributes"]["last_commit"]["id"] = "c" * 40
+        with patch.dict("os.environ", {"GITLAB_WEBHOOK_SECRET": "test-secret"}):
+            response = self.client.post(
+                reverse("tickets:gitlab_webhook"),
+                data=json.dumps(event),
+                content_type="application/json",
+                HTTP_X_GITLAB_TOKEN="test-secret",
+            )
+        self.assertEqual(response.status_code, 200)
+        artifact.refresh_from_db()
+        self.assertEqual(artifact.mr_iid, 43)
+        self.assertEqual(artifact.status, "ready")
+        self.assertEqual(
+            MergeRequestTracking.objects.filter(
+                project=self.project,
+                purpose="develop_to_main",
+            ).count(),
+            2,
+        )
+
+    def test_develop_pipeline_registers_source_and_build_outputs(self):
+        self.project.forked_project_id = 17
+        self.project.forked_url = "https://gitlab.example.test/fork-group/renamed-repo"
+        self.project.save(update_fields=["forked_project_id", "forked_url"])
+        coding_template_phase = ProcessTemplatePhase.objects.create(
+            template=self.template,
+            order=3,
+            phase_type="coding",
+        )
+        coding_phase = ProjectPhase.objects.create(
+            project=self.project,
+            template_phase=coding_template_phase,
+            phase_type="coding",
+            sequence_no=3,
+            status="in_progress",
+        )
+        PhaseMember.objects.create(
+            phase=coding_phase,
+            user=self.assignee,
+            role="assignee",
+        )
+        ProcessTemplatePhaseOutput.objects.create(
+            template_phase=coding_template_phase,
+            output_type="source_code",
+            display_name="ソースコード",
+        )
+        ProcessTemplatePhaseOutput.objects.create(
+            template_phase=coding_template_phase,
+            output_type="build_artifact",
+            display_name="ビルド成果物",
+        )
+        event = {
+            "object_kind": "pipeline",
+            "project": {
+                "id": 17,
+                "path_with_namespace": "fork-group/renamed-repo",
+                "web_url": self.project.forked_url,
+            },
+            "object_attributes": {
+                "ref": "develop",
+                "status": "success",
+                "id": 123,
+                "sha": "d" * 40,
+            },
+        }
+
+        with patch.dict("os.environ", {"GITLAB_WEBHOOK_SECRET": "test-secret"}):
+            response = self.client.post(
+                reverse("tickets:gitlab_webhook"),
+                data=json.dumps(event),
+                content_type="application/json",
+                HTTP_X_GITLAB_TOKEN="test-secret",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        source_artifact = StageArtifact.objects.get(
+            stage=coding_phase,
+            output_type="source_code",
+        )
+        build_artifact = StageArtifact.objects.get(
+            stage=coding_phase,
+            output_type="build_artifact",
+        )
+        self.assertEqual(source_artifact.commit_sha, "d" * 40)
+        self.assertEqual(source_artifact.status, "ready")
+        self.assertEqual(build_artifact.commit_sha, "d" * 40)
+        self.assertEqual(build_artifact.pipeline_id, 123)
+        self.assertEqual(
+            build_artifact.artifact_uri,
+            "https://gitlab.example.test/fork-group/renamed-repo/-/pipelines/123/builds",
+        )
+        self.assertEqual(build_artifact.status, "ready")
 
     def test_approve_closes_chain_and_starts_next_phase(self):
         self.client.login(username="assignee", password="pass")

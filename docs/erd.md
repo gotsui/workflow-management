@@ -8,15 +8,15 @@
 |user_external_account|外部アカウント連携|ユーザーとGitLabユーザー、開発サーバーOSユーザー、SSH鍵などの外部連携情報を管理する。|
 |project|案件|受注案件の本体。テンプレート適用、Fork情報、案件状態などを管理する。|
 |project_member|案件メンバー|案件に対するユーザーの役割（管理者・担当者・確認者など）を管理する。|
-|project_phase|案件工程|案件に実体化した工程チケット。状態、開始|/完了、現在の申請チェーンなどを管理する。
+|project_phase|案件工程|案件に実体化した工程。状態、開始/完了、現在の申請チェーンなどを管理する。|
 |phase_member|工程メンバー|工程単位の担当者・確認者を管理する（案件メンバーより細かい割当が必要な場合）。|
 |phase_artifact|工程成果物参照|工程作業中の最新成果物参照（文書版、SHA、MR、ビルド、エビデンス等）。申請前の作業用データ。|
 |merge_request_tracking|MR追跡|GitLab上のMRのライフサイクル（作成・マージ・pipeline等）を追跡する。|
 |approval_chain|申請チェーン|同一工程内の申請のまとまり。差し戻し時は旧チェーンをクローズし新チェーンを開始する。|
 |approval_application|承認申請|申請・承認・却下の意思決定記録。誰が申請し、誰がどう判断したかを保持する。|
 |application_snapshot_item|申請スナップショット明細|申請時点の成果物状態を不変で保持する。版、ハッシュ、SHA、MRなどを固定する。|
-|update_history|更新履歴|承認以外を含む業務操作の横断履歴。誰がいつ何をしたかを追跡する主履歴。|
-|update_history_detail|更新履歴詳細|特定項目の値の変遷を記録する補助履歴。statusや成果物ハッシュ等の追跡に使う。|
+|update_history|更新履歴（audit_event）|Ticket専用ではない業務横断のイベント履歴。案件・工程・成果物などの業務イベントについて、誰がいつ何をしたかを記録する。project_id/phase_idは関連する場合のみ設定し、entity_type/entity_idで対象を特定する。|
+|update_history_detail|更新履歴詳細（entity_field_history）|案件・工程・成果物などから、値の変遷を厳密に追跡する必要がある項目だけを記録する。全テーブル・全項目の変更は記録しない。|
 |project_workspace|案件作業領域|開発サーバー上の案件ディレクトリ、clone状態、日次スナップショット、クリーンアップ状態を管理する。|
 |integration_job|外部連携ジョブ|GitLab連携、エージェント操作、補償処理などの非同期ジョブの実行状態を管理する。|
 |idempotency_record|冪等管理|外部副作用の二重実行を防ぐためのキーと実行結果を保持する。|
@@ -324,3 +324,11 @@ erDiagram
         datetime expires_at
     }
 ```
+
+### 履歴の記録方針
+
+- `update_history`（`audit_event`相当）は案件・工程・成果物などに共通する業務イベントの履歴であり、Ticket専用の履歴ではない。案件や工程に紐づかないイベントも `entity_type` / `entity_id` で対象を示せる。
+- `update_history_detail`（`entity_field_history`相当）には、「いつ、どの項目が、何から何へ変わったか」を厳密に追跡する必要がある項目だけを記録する。追跡対象は明示的に選定し、全テーブル・全項目を対象にしない。
+- 表示順やUI設定、更新のたびに変わるだけの `updated_at`、下書きの細かな一時保存は項目履歴の対象外とする。
+- 承認コメントは `approval_application` 等の正規データに保持し、項目変更履歴へ重複記録しない。
+- UIで「チケット」と呼ぶ場合も、記録対象の実体は `project` / `project_phase` として扱う。承認以外の更新をすべて項目変更履歴へ記録するものではない。

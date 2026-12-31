@@ -168,7 +168,7 @@ def ensure_project_webhook(fork_project_id: int) -> None:
 
 
 def notify_web_fork_completed(
-    ticket_id: int,
+    project_id: int,
     forked_project_id: int,
     forked_url: str,
     base_commit_sha: str,
@@ -176,7 +176,7 @@ def notify_web_fork_completed(
     secret = os.environ["GITLAB_WEBHOOK_SECRET"]
     browser_url = forked_url.replace("http://localhost/gitlab", "http://localhost:40080/gitlab", 1)
     req = urllib.request.Request(
-        f"http://web:8000/tickets/internal/{ticket_id}/fork-completed/",
+        f"http://web:8000/tickets/internal/{project_id}/fork-completed/",
         data=json.dumps(
             {
                 "forked_project_id": forked_project_id,
@@ -216,7 +216,7 @@ def create_dev_user(username: str, hashed_password: str):
 
 @app.task(name="fork_gitlab_project")
 def fork_gitlab_project(
-    ticket_id: int,
+    project_id: int,
     source_project: str,
     target_namespace: str,
     target_path: str,
@@ -257,7 +257,7 @@ def fork_gitlab_project(
     dev_branch = _gitlab_request("GET", f"/projects/{forked_project_id}/repository/branches/develop")
     base_commit_sha = (dev_branch.get("commit") or {}).get("id", "")
     notify_web_fork_completed(
-        ticket_id=ticket_id,
+        project_id=project_id,
         forked_project_id=forked_project_id,
         forked_url=data.get("web_url", ""),
         base_commit_sha=base_commit_sha,
@@ -265,13 +265,13 @@ def fork_gitlab_project(
 
     for assignee in assignees or []:
         clone_fork_to_dev.delay(
-            ticket_id=ticket_id,
+            project_id=project_id,
             assignee=assignee,
             target_namespace=target_namespace,
         )
 
     return {
-        "ticket_id": ticket_id,
+        "project_id": project_id,
         "forked_project_id": data.get("id"),
         "web_url": data.get("web_url"),
         "assignees": assignees or [],
@@ -280,14 +280,14 @@ def fork_gitlab_project(
 
 @app.task(name="clone_fork_to_dev")
 def clone_fork_to_dev(
-    ticket_id: int,
+    project_id: int,
     assignee: str,
     target_namespace: str,
 ):
     if not re.match(r"^[a-z_][a-z0-9_-]{0,31}$", assignee):
         raise ValueError(f"Invalid assignee: {assignee}")
-    if ticket_id <= 0:
-        raise ValueError(f"Invalid ticket_id: {ticket_id}")
+    if project_id <= 0:
+        raise ValueError(f"Invalid project_id: {project_id}")
 
     namespace = target_namespace.strip("/")
     namespace_parts = namespace.split("/")
@@ -301,7 +301,7 @@ def clone_fork_to_dev(
     repo_path = "/".join(
         urllib.parse.quote(part, safe="") for part in namespace_parts
     )
-    repo_path += f"/ticket-{ticket_id}.git"
+    repo_path += f"/ticket-{project_id}.git"
     encoded_token = urllib.parse.quote(token, safe="")
     authed_url = (
         base_url.replace("://", f"://oauth2:{encoded_token}@", 1)
@@ -310,11 +310,11 @@ def clone_fork_to_dev(
 
     _run_dev_server_script(
         "/usr/local/bin/workflow-clone-repo",
-        str(ticket_id),
+        str(project_id),
         assignee,
         stdin=f"{authed_url}\n",
     )
-    return {"status": "cloned", "ticket_id": ticket_id, "assignee": assignee}
+    return {"status": "cloned", "project_id": project_id, "assignee": assignee}
 
 
 @app.task(name="merge_and_build_fork_main")
