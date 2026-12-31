@@ -1,8 +1,10 @@
 from django.contrib.auth import get_user_model
+from django.http import QueryDict
 from django.test import TestCase
 from django.urls import reverse
 
 from .forms import (
+    ProcessTemplatePhaseFormSet,
     ProcessTemplatePhaseOutputForm,
     ProcessTemplatePhaseOutputFormSet,
     StageArtifactForm,
@@ -137,22 +139,45 @@ class ApprovalWorkflowTests(TestCase):
         self.assertEqual(decision.comment, "要件の不足を修正してください")
         self.assertEqual(self.first.status, "rejected")
 
-    def test_reviewer_can_return_phase_to_template_target(self):
+    def test_reviewer_can_return_current_project_phase_to_configured_target(self):
         self.first.status = "completed"
         self.first.save(update_fields=["status"])
-        self.second.status = "in_progress"
+        self.second.status = "completed"
         self.second.save(update_fields=["status"])
-        self.second.template_phase.reject_to_phase = self.first.template_phase
-        self.second.template_phase.save(update_fields=["reject_to_phase"])
+        third_phase = ProcessTemplatePhase.objects.create(
+            template=self.template,
+            order=3,
+            phase_type="coding",
+        )
+        current = Ticket.objects.create(
+            ticket_type="phase",
+            parent=self.project,
+            template=self.template,
+            template_phase=third_phase,
+            title="製造",
+            status="in_progress",
+            reporter=self.assignee,
+        )
+        current.reviewers.add(self.reviewer)
+        third_phase.reject_to_phases.add(self.first.template_phase, self.second.template_phase)
 
         self.client.login(username="reviewer", password="pass")
         detail_response = self.client.get(
             reverse("tickets:detail", args=[self.project.id])
         )
-        self.assertContains(detail_response, "1工程目へ戻す")
+        self.assertContains(detail_response, "現在工程: 3.")
+        self.assertContains(detail_response, "選択した工程へ戻す")
+        self.assertNotContains(detail_response, "工程目へ戻す")
+        self.assertContains(
+            detail_response,
+            reverse("tickets:phase_return", args=[self.project.id]),
+        )
         response = self.client.post(
-            reverse("tickets:phase_return", args=[self.second.id]),
-            {"comment": "設計の見直しが必要"},
+            reverse("tickets:phase_return", args=[self.project.id]),
+            {
+                "target_phase_id": self.first.template_phase.id,
+                "comment": "要件の見直しが必要",
+            },
         )
         self.assertRedirects(
             response,
@@ -160,10 +185,52 @@ class ApprovalWorkflowTests(TestCase):
         )
         self.first.refresh_from_db()
         self.second.refresh_from_db()
+        current.refresh_from_db()
         self.assertEqual(self.first.status, "in_progress")
         self.assertEqual(self.second.status, "not_started")
-        self.assertTrue(
-            self.second.audit_events.filter(action="returned").exists()
+        self.assertEqual(current.status, "not_started")
+        self.assertTrue(current.audit_events.filter(action="returned").exists())
+
+    def test_workflow_return_rejects_a_target_not_allowed_by_template(self):
+        self.first.status = "completed"
+        self.first.save(update_fields=["status"])
+        self.second.status = "in_progress"
+        self.second.save(update_fields=["status"])
+        self.client.login(username="reviewer", password="pass")
+
+        response = self.client.post(
+            reverse("tickets:phase_return", args=[self.project.id]),
+            {"target_phase_id": self.first.template_phase.id},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.second.refresh_from_db()
+        self.assertEqual(self.second.status, "in_progress")
+
+    def test_template_reject_target_must_be_before_current_phase(self):
+        data = QueryDict("", mutable=True)
+        data.update({
+            "phases-TOTAL_FORMS": "2",
+            "phases-INITIAL_FORMS": "2",
+            "phases-MIN_NUM_FORMS": "0",
+            "phases-MAX_NUM_FORMS": "1000",
+            "phases-0-id": str(self.first.template_phase.id),
+            "phases-0-order": "1",
+            "phases-0-phase_type": "requirements",
+            "phases-1-id": str(self.second.template_phase.id),
+            "phases-1-order": "2",
+            "phases-1-phase_type": "basic_design",
+        })
+        data.setlist("phases-0-reject_to_types", ["basic_design"])
+        formset = ProcessTemplatePhaseFormSet(
+            data=data,
+            instance=self.template,
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertIn(
+            "差し戻し先候補は現在の工程より前の工程に設定してください。",
+            formset.non_form_errors(),
         )
 
     def test_output_definitions_allow_all_fixed_output_types(self):
@@ -194,16 +261,13 @@ class ApprovalWorkflowTests(TestCase):
             "phases-0-id": str(self.first.template_phase.id),
             "phases-0-order": "1",
             "phases-0-phase_type": "requirements",
-            "phases-0-reject_to_type": "",
             "phases-1-id": str(self.second.template_phase.id),
             "phases-1-order": "2",
             "phases-1-phase_type": "basic_design",
-            "phases-1-reject_to_type": "",
         }
         for index in range(2, 9):
             data[f"phases-{index}-order"] = ""
             data[f"phases-{index}-phase_type"] = ""
-            data[f"phases-{index}-reject_to_type"] = ""
 
         for phase in (self.first.template_phase, self.second.template_phase):
             prefix = f"outputs_{phase.id}"

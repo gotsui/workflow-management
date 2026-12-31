@@ -80,6 +80,38 @@
 
   {% if phase_tickets %}
   <h2>V字工程 進行状況（テンプレート: {{ ticket.template.name }}）</h2>
+  <section style="margin: 12px 0; padding: 12px; border: 1px solid #999;">
+    {% if current_phase %}
+      <h3>
+        現在工程: {{ current_phase.template_phase.order }}.
+        {{ current_phase.template_phase.get_phase_type_display }}
+        （{{ current_phase.get_status_display }}）
+      </h3>
+      {% if return_targets %}
+        {% if can_return_current_phase %}
+          <form method="post" action="{% url 'tickets:phase_return' ticket.id %}">
+            {% csrf_token %}
+            <label>
+              戻り先:
+              <select name="target_phase_id" required>
+                {% for target in return_targets %}
+                  <option value="{{ target.id }}">{{ target.order }}. {{ target.get_phase_type_display }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <input type="text" name="comment" placeholder="工程を戻す理由">
+            <button type="submit" style="color:#d00;">選択した工程へ戻す</button>
+          </form>
+        {% else %}
+          <p>戻し操作は現在工程の確認者が実行できます。</p>
+        {% endif %}
+      {% else %}
+        <p>この工程にはテンプレートで設定された戻り先候補がありません。</p>
+      {% endif %}
+    {% else %}
+      <p>現在工程を特定できません（工程が完了しているか、複数の工程が進行中です）。</p>
+    {% endif %}
+  </section>
   <table border="1" cellpadding="6" cellspacing="0">
     <thead>
       <tr>
@@ -89,7 +121,7 @@
         <th>担当者</th>
         <th>確認者</th>
         <th>期日</th>
-        <th>差し戻し先</th>
+        <th>差し戻し先候補</th>
         <th>操作</th>
       </tr>
     </thead>
@@ -127,11 +159,11 @@
           {% endif %}
         </td>
         <td>
-          {% if pt.template_phase.reject_to_phase %}
-            {{ pt.template_phase.reject_to_phase.order }}. {{ pt.template_phase.reject_to_phase.get_phase_type_display }}
-          {% else %}
+          {% for target in pt.template_phase.reject_to_phases.all %}
+            {{ target.order }}. {{ target.get_phase_type_display }}{% if not forloop.last %}, {% endif %}
+          {% empty %}
             -
-          {% endif %}
+          {% endfor %}
         </td>
         <td>
           {% if pt.status == "in_progress" or pt.status == "rejected" %}
@@ -149,21 +181,9 @@
             <form method="post" action="{% url 'tickets:phase_reject' pt.id %}" style="display:inline; margin-left:4px;">
               {% csrf_token %}
               <input type="text" name="comment" placeholder="却下理由">
-              <button type="submit" style="color:#d00;">差し戻し</button>
+              <button type="submit" style="color:#d00;">却下</button>
             </form>
           {% endif %}
-          {% if pt.template_phase.reject_to_phase and pt.status != "not_started" and pt.status != "closed" %}
-            {% if user.is_staff or user in pt.reviewers.all or user in ticket.reviewers.all %}
-              <form method="post" action="{% url 'tickets:phase_return' pt.id %}" style="display:inline; margin-left:4px;">
-                {% csrf_token %}
-                <input type="text" name="comment" placeholder="差し戻し理由">
-                <button type="submit" style="color:#d00;">
-                  {{ pt.template_phase.reject_to_phase.order }}工程目へ戻す
-                </button>
-              </form>
-            {% endif %}
-          {% endif %}
-          {% if pt.status != "in_progress" and pt.status != "rejected" and pt.status != "pending_approval" and not pt.template_phase.reject_to_phase %}－{% endif %}
         </td>
       </tr>
       {% endfor %}

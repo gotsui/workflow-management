@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db import models, transaction
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -332,9 +332,29 @@ def ticket_detail_view(request, ticket_id: int):
     # 子工程チケット（order順）
     phase_tickets = (
         ticket.children.filter(ticket_type="phase")
-        .select_related("template_phase__reject_to_phase")
+        .select_related("template_phase")
+        .prefetch_related("template_phase__reject_to_phases")
         .prefetch_related("assignees", "reviewers", "children")
         .order_by("template_phase__order", "id")
+    )
+    active_phases = [
+        phase
+        for phase in phase_tickets
+        if phase.status in ("in_progress", "pending_approval", "rejected")
+    ]
+    current_phase = active_phases[0] if len(active_phases) == 1 else None
+    return_targets = (
+        list(current_phase.template_phase.reject_to_phases.order_by("order"))
+        if current_phase and current_phase.template_phase
+        else []
+    )
+    can_return_current_phase = bool(
+        current_phase
+        and (
+            request.user.is_staff
+            or current_phase.reviewers.filter(pk=request.user.pk).exists()
+            or ticket.reviewers.filter(pk=request.user.pk).exists()
+        )
     )
     phase_artifact_forms = []
     for phase in phase_tickets:
@@ -428,6 +448,9 @@ def ticket_detail_view(request, ticket_id: int):
             "outputs": outputs,
             "is_reviewer": is_reviewer,
             "phase_tickets": phase_tickets,
+            "current_phase": current_phase,
+            "return_targets": return_targets,
+            "can_return_current_phase": can_return_current_phase,
             "sub_tasks": sub_tasks,
             "approval_chains": approval_chains,
             "audit_events": audit_events,
@@ -641,7 +664,7 @@ def phase_approve_view(request, phase_ticket_id: int):
 def phase_reject_view(request, phase_ticket_id: int):
     phase_ticket = get_object_or_404(
         Ticket.objects.select_for_update(of=("self",)).select_related(
-            "parent", "template_phase__reject_to_phase"
+            "parent", "template_phase"
         ),
         pk=phase_ticket_id,
         ticket_type="phase",
@@ -680,24 +703,8 @@ def phase_reject_view(request, phase_ticket_id: int):
             detail={"cycle": application.chain_cycle},
         )
 
-    reject_target_tpl = (
-        phase_ticket.template_phase.reject_to_phase
-        if phase_ticket.template_phase
-        else None
-    )
-
-    if reject_target_tpl and phase_ticket.parent:
-        _return_to_template_phase(
-            phase_ticket=phase_ticket,
-            actor=request.user,
-            comment=review_comment,
-            target_phase=reject_target_tpl,
-            rejected_application=application,
-        )
-    else:
-        # 差し戻し先未設定の場合は自工程のみ差し戻し
-        phase_ticket.status = "rejected"
-        phase_ticket.save(update_fields=["status"])
+    phase_ticket.status = "rejected"
+    phase_ticket.save(update_fields=["status"])
 
     return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
 
@@ -814,31 +821,39 @@ def _return_to_template_phase(
 @login_required
 @require_POST
 @transaction.atomic
-def phase_return_view(request, phase_ticket_id: int):
-    phase_ticket = get_object_or_404(
-        Ticket.objects.select_for_update(of=("self",)).select_related(
-            "parent", "template_phase__reject_to_phase"
-        ),
-        pk=phase_ticket_id,
-        ticket_type="phase",
-        status__in=("in_progress", "pending_approval", "completed", "rejected"),
+def phase_return_view(request, ticket_id: int):
+    project = get_object_or_404(
+        Ticket.objects.select_for_update(of=("self",)),
+        pk=ticket_id,
+        ticket_type="project",
     )
+    phase_tickets = list(
+        Ticket.objects.select_for_update(of=("self",))
+        .filter(parent=project, ticket_type="phase")
+        .select_related("template_phase")
+        .order_by("template_phase__order", "id")
+    )
+    active_phases = [
+        phase
+        for phase in phase_tickets
+        if phase.status in ("in_progress", "pending_approval", "rejected")
+    ]
+    if len(active_phases) != 1:
+        return HttpResponseBadRequest("現在の工程を特定できません。")
+    phase_ticket = active_phases[0]
     is_phase_reviewer = phase_ticket.reviewers.filter(pk=request.user.pk).exists()
-    is_root_reviewer = phase_ticket.root_ticket.reviewers.filter(pk=request.user.pk).exists()
+    is_root_reviewer = project.reviewers.filter(pk=request.user.pk).exists()
     if not (request.user.is_staff or is_phase_reviewer or is_root_reviewer):
         return HttpResponseForbidden("この工程の確認者ではありません。")
 
-    target_phase = (
-        phase_ticket.template_phase.reject_to_phase
-        if phase_ticket.template_phase
-        else None
-    )
-    if (
-        not target_phase
-        or not phase_ticket.template_phase
-        or target_phase.order >= phase_ticket.template_phase.order
-    ):
-        return HttpResponseForbidden("テンプレートに差し戻し先工程が設定されていません。")
+    if not phase_ticket.template_phase:
+        return HttpResponseBadRequest("現在工程のテンプレート設定がありません。")
+    target_phase_id = request.POST.get("target_phase_id")
+    target_phase = phase_ticket.template_phase.reject_to_phases.filter(
+        pk=target_phase_id
+    ).first()
+    if not target_phase:
+        return HttpResponseBadRequest("テンプレートで許可された戻り先候補を選択してください。")
 
     comment = (request.POST.get("comment") or "").strip()
     _return_to_template_phase(
@@ -1015,7 +1030,7 @@ def ticket_manage_view(request):
     repos = UpstreamRepository.objects.filter(is_active=True).order_by("name")
     templates = (
         ProcessTemplate.objects.filter(is_active=True)
-        .prefetch_related("phases__reject_to_phase")
+        .prefetch_related("phases__reject_to_phases")
         .order_by("name")
     )
     return render(
@@ -1073,18 +1088,19 @@ def _save_template_with_phases(form, formset) -> ProcessTemplate:
     }
 
 
-    # 選択された reject_to_type に基づいて自己参照（reject_to_phase）を紐づけ
+    # 工程タイプで選択された差し戻し候補を、保存済み工程に紐づける
     for phase_form in formset.forms:
         if not phase_form.cleaned_data or phase_form.cleaned_data.get("DELETE"):
             continue
         ptype = phase_form.cleaned_data.get("phase_type")
-        reject_type = phase_form.cleaned_data.get("reject_to_type")
+        reject_types = phase_form.cleaned_data.get("reject_to_types", [])
         phase_obj = saved_phases.get(ptype)
         if phase_obj:
-            target_phase = saved_phases.get(reject_type) if reject_type else None
-            if phase_obj.reject_to_phase != target_phase:
-                phase_obj.reject_to_phase = target_phase
-                phase_obj.save(update_fields=["reject_to_phase"])
+            phase_obj.reject_to_phases.set(
+                saved_phases[reject_type]
+                for reject_type in reject_types
+                if reject_type in saved_phases
+            )
 
     return template
 

@@ -74,14 +74,13 @@ class ProcessTemplatePhase(models.Model):
         max_length=20,
         choices=PHASE_TYPE_CHOICES,
     )
-    reject_to_phase = models.ForeignKey(
+    reject_to_phases = models.ManyToManyField(
         "self",
-        on_delete=models.SET_NULL,
-        null=True,
+        symmetrical=False,
         blank=True,
         related_name="rejected_from_phases",
-        verbose_name="差し戻し先工程",
-        help_text="この工程でNGとなった場合に戻す工程（最初の工程は空欄）",
+        verbose_name="差し戻し先候補",
+        help_text="現在の工程より前の工程から、差し戻し先として許可する候補を選択してください。",
     )
 
     class Meta:

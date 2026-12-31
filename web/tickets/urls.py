@@ -12,7 +12,7 @@ urlpatterns = [
     path("phases/<int:phase_ticket_id>/submit/", views.phase_submit_approval_view, name="phase_submit_approval"),
     path("phases/<int:phase_ticket_id>/approve/", views.phase_approve_view, name="phase_approve"),
     path("phases/<int:phase_ticket_id>/reject/", views.phase_reject_view, name="phase_reject"),
-    path("phases/<int:phase_ticket_id>/return/", views.phase_return_view, name="phase_return"),
+    path("<int:ticket_id>/return/", views.phase_return_view, name="phase_return"),
     path("outputs/<int:output_id>/approve/", views.approve_fork_main_view, name="approve_fork_main"),
 
     # --- 管理者向け（マスタ設定） ---

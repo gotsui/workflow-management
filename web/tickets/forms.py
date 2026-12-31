@@ -190,11 +190,11 @@ class StageArtifactForm(forms.ModelForm):
 
 
 class ProcessTemplatePhaseForm(forms.ModelForm):
-    # まだ保存されていない工程同士でも差し戻し先を選べるよう、種別コードで選択させる
-    reject_to_type = forms.ChoiceField(
-        label="差し戻し先工程",
+    reject_to_types = forms.MultipleChoiceField(
+        label="差し戻し先候補",
         required=False,
-        choices=[("", "（なし）")] + ProcessTemplatePhase.PHASE_TYPE_CHOICES,
+        choices=ProcessTemplatePhase.PHASE_TYPE_CHOICES,
+        widget=forms.CheckboxSelectMultiple,
     )
 
     class Meta:
@@ -203,8 +203,10 @@ class ProcessTemplatePhaseForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        if self.instance and self.instance.pk and self.instance.reject_to_phase:
-            self.fields["reject_to_type"].initial = self.instance.reject_to_phase.phase_type
+        if self.instance and self.instance.pk:
+            self.fields["reject_to_types"].initial = list(
+                self.instance.reject_to_phases.values_list("phase_type", flat=True)
+            )
 
 
 class BaseProcessTemplatePhaseFormSet(BaseInlineFormSet):
@@ -212,6 +214,7 @@ class BaseProcessTemplatePhaseFormSet(BaseInlineFormSet):
         super().clean()
         orders = set()
         phase_types = set()
+        order_by_phase_type = {}
         for form in self.forms:
             if not form.cleaned_data or form.cleaned_data.get("DELETE"):
                 continue
@@ -223,6 +226,23 @@ class BaseProcessTemplatePhaseFormSet(BaseInlineFormSet):
                 raise forms.ValidationError("同じ工程が重複して選択されています。")
             orders.add(order)
             phase_types.add(ptype)
+            order_by_phase_type[ptype] = order
+
+        for form in self.forms:
+            if not form.cleaned_data or form.cleaned_data.get("DELETE"):
+                continue
+            phase_type = form.cleaned_data.get("phase_type")
+            current_order = order_by_phase_type.get(phase_type)
+            for reject_type in form.cleaned_data.get("reject_to_types", []):
+                target_order = order_by_phase_type.get(reject_type)
+                if (
+                    current_order is None
+                    or target_order is None
+                    or target_order >= current_order
+                ):
+                    raise forms.ValidationError(
+                        "差し戻し先候補は現在の工程より前の工程に設定してください。"
+                    )
 
 
 class BaseProcessTemplatePhaseOutputFormSet(BaseInlineFormSet):

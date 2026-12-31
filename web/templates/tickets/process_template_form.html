@@ -22,7 +22,7 @@
         <tr>
           <th>実施順序</th>
           <th>工程</th>
-          <th>差し戻し先工程</th>
+          <th>差し戻し先候補</th>
           <th>削除</th>
         </tr>
       </thead>
@@ -39,8 +39,8 @@
             {% if pform.phase_type.errors %}<div style="color:#d00;">{{ pform.phase_type.errors }}</div>{% endif %}
           </td>
           <td>
-            {{ pform.reject_to_type }}
-            {% if pform.reject_to_type.errors %}<div style="color:#d00;">{{ pform.reject_to_type.errors }}</div>{% endif %}
+            {{ pform.reject_to_types }}
+            {% if pform.reject_to_types.errors %}<div style="color:#d00;">{{ pform.reject_to_types.errors }}</div>{% endif %}
           </td>
           <td>
             {% if pform.instance.pk %}{{ pform.DELETE }}{% else %}-{% endif %}
