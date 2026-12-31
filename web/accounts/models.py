@@ -18,3 +18,5 @@ class User(AbstractUser):
 
     class Meta:
         db_table = "accounts_user"
+        verbose_name = "ユーザー"
+        verbose_name_plural = "ユーザー"

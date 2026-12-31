@@ -1,29 +1,37 @@
 from django.contrib import admin
 from .models import (
+    ApplicationSnapshotItem,
     ApprovalApplication,
+    ApprovalChain,
     ApprovalHistory,
     HistoryDetail,
     IdempotencyRecord,
     IntegrationOutbox,
     MergeRequestTracking,
+    PhaseMember,
     ProcessTemplate,
     ProcessTemplatePhase,
     ProcessTemplatePhaseOutput,
+    Project,
+    ProjectMember,
+    ProjectPhase,
     ProjectWorkspace,
     StageArtifact,
-    Ticket,
-    TicketOutput,
     UpstreamRepository,
     UpdateHistory,
     UserExternalAccount,
 )
 
-admin.site.register(Ticket)
-admin.site.register(TicketOutput)
 admin.site.register(UpstreamRepository)
+admin.site.register(Project)
+admin.site.register(ProjectPhase)
+admin.site.register(ProjectMember)
+admin.site.register(PhaseMember)
 admin.site.register(ProcessTemplate)
 admin.site.register(ProcessTemplatePhase)
+admin.site.register(ApprovalChain)
 admin.site.register(ApprovalApplication)
+admin.site.register(ApplicationSnapshotItem)
 admin.site.register(ApprovalHistory)
 admin.site.register(UpdateHistory)
 admin.site.register(ProcessTemplatePhaseOutput)

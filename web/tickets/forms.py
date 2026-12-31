@@ -1,17 +1,21 @@
 from django import forms
+from django.contrib.auth import get_user_model
 from django.forms import BaseInlineFormSet, inlineformset_factory
 from .models import (
     ProcessTemplate,
     ProcessTemplatePhase,
     ProcessTemplatePhaseOutput,
+    Project,
+    ProjectMember,
+    PhaseMember,
+    ProjectPhase,
     StageArtifact,
-    Ticket,
     UpstreamRepository,
 )
 
 
-class TicketCreateForm(forms.ModelForm):
-    upstream_repo = forms.ModelChoiceField(
+class ProjectCreateForm(forms.ModelForm):
+    upstream_repository = forms.ModelChoiceField(
         queryset=UpstreamRepository.objects.all(),
         label="本流リポジトリ",
         empty_label="--- 本流リポジトリを選択してください ---",
@@ -22,18 +26,26 @@ class TicketCreateForm(forms.ModelForm):
         required=False,
         empty_label="--- 工程テンプレートなし（単発チケット） ---",
     )
+    assignees = forms.ModelMultipleChoiceField(
+        queryset=get_user_model().objects.filter(is_active=True),
+        required=False,
+        widget=forms.CheckboxSelectMultiple(),
+    )
+    reviewers = forms.ModelMultipleChoiceField(
+        queryset=get_user_model().objects.filter(is_active=True),
+        required=False,
+        widget=forms.CheckboxSelectMultiple(),
+    )
 
     class Meta:
-        model = Ticket
+        model = Project
         fields = (
             "title",
             "description",
             "due_date",
             "template",
-            "upstream_repo",
+            "upstream_repository",
             "target_namespace",
-            "assignees",
-            "reviewers",
         )
         widgets = {
             "description": forms.Textarea(attrs={"rows": 4}),
@@ -51,7 +63,7 @@ class TicketCreateForm(forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
-        repo = cleaned_data.get("upstream_repo")
+        repo = cleaned_data.get("upstream_repository")
         ns = (cleaned_data.get("target_namespace") or "").strip().strip("/")
 
         if repo and not ns:
@@ -67,22 +79,84 @@ class TicketCreateForm(forms.ModelForm):
         return cleaned_data
 
 
-class TicketAssigneesForm(forms.ModelForm):
-    class Meta:
-        model = Ticket
-        fields = ("assignees",)
-        widgets = {
-            "assignees": forms.CheckboxSelectMultiple(),
-        }
+class ProjectAssigneesForm(forms.Form):
+    assignees = forms.ModelMultipleChoiceField(
+        queryset=get_user_model().objects.filter(is_active=True),
+        required=False,
+        widget=forms.CheckboxSelectMultiple(),
+    )
+
+    def __init__(self, *args, instance=None, role_owner=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        owner = instance or role_owner
+        self.instance = owner
+        if owner is not None:
+            self.fields["assignees"].initial = owner.assignees
+
+    def save(self):
+        users = self.cleaned_data["assignees"]
+        owner = self.instance
+        if isinstance(owner, Project):
+            ProjectMember.objects.filter(project=owner, role="assignee").exclude(
+                user__in=users
+            ).delete()
+            for user in users:
+                ProjectMember.objects.get_or_create(
+                    project=owner,
+                    user=user,
+                    role="assignee",
+                )
+        elif isinstance(owner, ProjectPhase):
+            PhaseMember.objects.filter(phase=owner, role="assignee").exclude(
+                user__in=users
+            ).delete()
+            for user in users:
+                PhaseMember.objects.get_or_create(
+                    phase=owner,
+                    user=user,
+                    role="assignee",
+                )
+        return owner
 
 
-class TicketReviewersForm(forms.ModelForm):
-    class Meta:
-        model = Ticket
-        fields = ("reviewers",)
-        widgets = {
-            "reviewers": forms.CheckboxSelectMultiple(),
-        }
+class ProjectReviewersForm(forms.Form):
+    reviewers = forms.ModelMultipleChoiceField(
+        queryset=get_user_model().objects.filter(is_active=True),
+        required=False,
+        widget=forms.CheckboxSelectMultiple(),
+    )
+
+    def __init__(self, *args, instance=None, role_owner=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        owner = instance or role_owner
+        self.instance = owner
+        if owner is not None:
+            self.fields["reviewers"].initial = owner.reviewers
+
+    def save(self):
+        users = self.cleaned_data["reviewers"]
+        owner = self.instance
+        if isinstance(owner, Project):
+            ProjectMember.objects.filter(project=owner, role="reviewer").exclude(
+                user__in=users
+            ).delete()
+            for user in users:
+                ProjectMember.objects.get_or_create(
+                    project=owner,
+                    user=user,
+                    role="reviewer",
+                )
+        elif isinstance(owner, ProjectPhase):
+            PhaseMember.objects.filter(phase=owner, role="reviewer").exclude(
+                user__in=users
+            ).delete()
+            for user in users:
+                PhaseMember.objects.get_or_create(
+                    phase=owner,
+                    user=user,
+                    role="reviewer",
+                )
+        return owner
 
 
 class UpstreamRepositoryForm(forms.ModelForm):

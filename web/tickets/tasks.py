@@ -2,20 +2,20 @@ import os
 import urllib.parse
 from celery import Celery
 from django.db import transaction
-from .models import Ticket
+from .models import MergeRequestTracking, Project
 
 celery_app = Celery(broker=os.environ["CELERY_BROKER_URL"])
 
 
-def enqueue_gitlab_fork(ticket: Ticket) -> None:
+def enqueue_gitlab_fork(project: Project) -> None:
     assignee_usernames = list(
-        ticket.assignees.order_by("id").values_list("username", flat=True)
+        project.assignees.order_by("id").values_list("username", flat=True)
     )
     payload = {
-        "ticket_id": ticket.id,
-        "source_project": str(ticket.upstream_repo.gitlab_project_id),
-        "target_namespace": ticket.target_namespace.strip().strip("/"),
-        "target_path": f"ticket-{ticket.id}",
+        "project_id": project.id,
+        "source_project": str(project.upstream_repository.gitlab_project_id),
+        "target_namespace": project.target_namespace.strip().strip("/"),
+        "target_path": f"ticket-{project.id}",
         "assignees": assignee_usernames,
     }
 
@@ -23,15 +23,15 @@ def enqueue_gitlab_fork(ticket: Ticket) -> None:
         lambda: celery_app.send_task("fork_gitlab_project", kwargs=payload)
     )
 
-def enqueue_dev_clones(ticket: Ticket, usernames: list[str]) -> None:
-    target_namespace = ticket.target_namespace.strip().strip("/")
+def enqueue_dev_clones(project: Project, usernames: list[str]) -> None:
+    target_namespace = project.target_namespace.strip().strip("/")
 
     def _send() -> None:
         for username in usernames:
             celery_app.send_task(
                 "clone_fork_to_dev",
                 kwargs={
-                    "ticket_id": ticket.id,
+                    "project_id": project.id,
                     "assignee": username,
                     "target_namespace": target_namespace,
                 },
@@ -41,12 +41,12 @@ def enqueue_dev_clones(ticket: Ticket, usernames: list[str]) -> None:
         transaction.on_commit(_send)
 
 
-def enqueue_create_upstream_mr(ticket) -> None:
+def enqueue_create_upstream_mr(project: Project) -> None:
     fork_target = (
-        ticket.forked_project_id
-        if ticket.forked_project_id
+        project.forked_project_id
+        if project.forked_project_id
         else urllib.parse.quote(
-            f"{ticket.target_namespace.strip('/')}/ticket-{ticket.id}",
+            f"{project.target_namespace.strip('/')}/ticket-{project.id}",
             safe="",
         )
     )
@@ -54,8 +54,8 @@ def enqueue_create_upstream_mr(ticket) -> None:
         lambda: celery_app.send_task(
             "create_upstream_mr",
             kwargs={
-                "ticket_id": ticket.id,
-                "source_project_id": ticket.upstream_repo.gitlab_project_id,
+                "project_id": project.id,
+                "source_project_id": project.upstream_repository.gitlab_project_id,
                 "fork_project_id": fork_target,
                 "target_branch": "develop",
             },

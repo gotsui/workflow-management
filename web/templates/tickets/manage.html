@@ -7,7 +7,7 @@
 
   <section>
     <h2>本流リポジトリ</h2>
-    <p><a href="{% url 'tickets:upstream_repo_create' %}">新規リポジトリ登録</a></p>
+    <p><a href="{% url 'tickets:upstream_repository_create' %}">新規リポジトリ登録</a></p>
     <table border="1" cellpadding="6" cellspacing="0">
       <thead>
         <tr><th>表示名</th><th>GitLab Project ID</th><th>既定のFork先</th><th>操作</th></tr>
@@ -18,7 +18,7 @@
           <td>{{ repo.name }}</td>
           <td>{{ repo.gitlab_project_id }}</td>
           <td>{{ repo.default_target_namespace|default:"未設定" }}</td>
-          <td><a href="{% url 'tickets:upstream_repo_edit' repo.id %}">編集</a></td>
+          <td><a href="{% url 'tickets:upstream_repository_edit' repo.id %}">編集</a></td>
         </tr>
         {% empty %}
         <tr><td colspan="4">登録済みリポジトリはありません。</td></tr>

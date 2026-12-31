@@ -20,45 +20,45 @@
       </tr>
     </thead>
     <tbody>
-      {% for ticket in tickets %}
+      {% for project in projects %}
       <tr>
-        <td>{{ ticket.id }}</td>
-        <td>{{ ticket.get_status_display }}</td>
+        <td>{{ project.id }}</td>
+        <td>{{ project.get_status_display }}</td>
         <td>
-          {% if ticket.due_date %}
-            {% if ticket.is_overdue %}
-              <span style="color: #d00; font-weight: bold;">{{ ticket.due_date|date:"Y-m-d" }}（期限超過）</span>
+          {% if project.due_date %}
+            {% if project.is_overdue %}
+              <span style="color: #d00; font-weight: bold;">{{ project.due_date|date:"Y-m-d" }}（期限超過）</span>
             {% else %}
-              {{ ticket.due_date|date:"Y-m-d" }}
+              {{ project.due_date|date:"Y-m-d" }}
             {% endif %}
           {% else %}
             未設定
           {% endif %}
         </td>
         <td>
-          <a href="{{ ticket.upstream_repo.gitlab_url }}" target="_blank" rel="noopener">
-            {{ ticket.upstream_repo.name }}
+          <a href="{{ project.upstream_repository.gitlab_url }}" target="_blank" rel="noopener">
+            {{ project.upstream_repository.name }}
           </a>
         </td>
-        <td><a href="{% url 'tickets:detail' ticket.id %}">{{ ticket.title }}</a></td>
-        <td>{{ ticket.reporter.username }}</td>
+        <td><a href="{% url 'tickets:detail' project.id %}">{{ project.title }}</a></td>
+        <td>{{ project.reporter.username }}</td>
         <td>
-          {% for user in ticket.assignees.all %}
+          {% for user in project.assignees.all %}
             {{ user.username }}{% if not forloop.last %}, {% endif %}
           {% empty %}
             未割当
           {% endfor %}
         </td>
-        <td>{{ ticket.target_namespace }}</td>
+        <td>{{ project.target_namespace }}</td>
         <td>
-          {% if ticket.forked_url %}
-            <a href="{{ ticket.forked_url }}" target="_blank" rel="noopener">{{ ticket.forked_url }}</a>
+          {% if project.forked_url %}
+            <a href="{{ project.forked_url }}" target="_blank" rel="noopener">{{ project.forked_url }}</a>
           {% else %}
             処理待ち
           {% endif %}
         </td>
         <td>
-          {% for output in ticket.outputs.all %}
+          {% for output in project.project_merge_requests.all %}
             <div>
               <a href="{{ output.mr_url }}" target="_blank" rel="noopener">!{{ output.mr_iid }}</a>
               （{{ output.get_status_display }}）
@@ -70,7 +70,7 @@
       </tr>
       {% empty %}
       <tr>
-        <td colspan="10">チケットはまだありません。</td>
+        <td colspan="10">案件はまだありません。</td>
       </tr>
       {% endfor %}
     </tbody>

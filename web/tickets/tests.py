@@ -12,11 +12,15 @@ from .forms import (
 from .models import (
     ApprovalApplication,
     ApprovalHistory,
+    Project,
+    ProjectMember,
+    PhaseMember,
+    ProjectPhase,
     ProcessTemplate,
     ProcessTemplatePhase,
     ProcessTemplatePhaseOutput,
     StageArtifact,
-    Ticket,
+    ApplicationSnapshotItem,
 )
 
 
@@ -42,38 +46,41 @@ class ApprovalWorkflowTests(TestCase):
             order=2,
             phase_type="basic_design",
         )
-        self.project = Ticket.objects.create(
-            ticket_type="project",
+        self.project = Project.objects.create(
             title="案件",
             reporter=self.assignee,
             template=self.template,
-        )
-        self.project.assignees.add(self.assignee)
-        self.project.reviewers.add(self.reviewer)
-        self.first = Ticket.objects.create(
-            ticket_type="phase",
-            parent=self.project,
-            template=self.template,
-            template_phase=first_phase,
-            title="要件定義",
             status="in_progress",
-            reporter=self.assignee,
         )
-        self.first.assignees.add(self.assignee)
-        self.first.reviewers.add(self.reviewer)
-        self.second = Ticket.objects.create(
-            ticket_type="phase",
-            parent=self.project,
-            template=self.template,
+        ProjectMember.objects.create(project=self.project, user=self.assignee, role="assignee")
+        ProjectMember.objects.create(project=self.project, user=self.reviewer, role="reviewer")
+        self.first = ProjectPhase.objects.create(
+            project=self.project,
+            template_phase=first_phase,
+            phase_type=first_phase.phase_type,
+            sequence_no=first_phase.order,
+            status="in_progress",
+        )
+        PhaseMember.objects.create(phase=self.first, user=self.assignee, role="assignee")
+        PhaseMember.objects.create(phase=self.first, user=self.reviewer, role="reviewer")
+        self.second = ProjectPhase.objects.create(
+            project=self.project,
             template_phase=second_phase,
-            title="基本設計",
+            phase_type=second_phase.phase_type,
+            sequence_no=second_phase.order,
             status="not_started",
-            reporter=self.assignee,
         )
-        self.second.assignees.add(self.assignee)
-        self.second.reviewers.add(self.reviewer)
+        PhaseMember.objects.create(phase=self.second, user=self.assignee, role="assignee")
+        PhaseMember.objects.create(phase=self.second, user=self.reviewer, role="reviewer")
 
     def test_submit_creates_chain_application_snapshot_and_audit(self):
+        StageArtifact.objects.create(
+            stage=self.first,
+            output_type="document_requirements",
+            alfresco_node_id="node-1",
+            version_id="1",
+            content_hash="hash-1",
+        )
         self.client.login(username="assignee", password="pass")
         response = self.client.post(
             reverse("tickets:phase_submit_approval", args=[self.first.id]),
@@ -88,10 +95,48 @@ class ApprovalWorkflowTests(TestCase):
         application = ApprovalApplication.objects.get(stage=self.first)
         self.assertEqual(application.comment, "要件を確定しました")
         self.assertTrue(application.snapshots)
+        self.assertEqual(ApplicationSnapshotItem.objects.filter(application=application).count(), 1)
         self.assertEqual(application.chain_cycle, 1)
         self.assertTrue(
-            self.first.audit_events.filter(action="submitted").exists()
+            self.first.stage_update_histories.filter(action="submitted").exists()
         )
+
+    def test_submit_snapshot_has_only_registered_requirements_document(self):
+        StageArtifact.objects.create(
+            stage=self.first,
+            output_type="document_requirements",
+            alfresco_node_id="node-1",
+            version_id="1.0",
+            content_hash="requirements-hash",
+        )
+        self.project.base_commit_sha = "a" * 40
+        self.project.save(update_fields=["base_commit_sha"])
+
+        self.client.login(username="assignee", password="pass")
+        response = self.client.post(
+            reverse("tickets:phase_submit_approval", args=[self.first.id]),
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        application = ApprovalApplication.objects.get(stage=self.first)
+        self.assertEqual(application.snapshots, [{
+            "kind": "document",
+            "output_type": "document_requirements",
+            "reference": "node-1",
+            "version_id": "1.0",
+            "content_hash": "requirements-hash",
+            "commit_sha": "",
+            "artifact_id": "node-1",
+            "artifact_uri": "",
+            "artifact_hash": "",
+            "pipeline_id": None,
+            "mr_iid": None,
+            "mr_url": "",
+            "parsed_metadata": {},
+        }])
 
     def test_approve_closes_chain_and_starts_next_phase(self):
         self.client.login(username="assignee", password="pass")
@@ -149,16 +194,14 @@ class ApprovalWorkflowTests(TestCase):
             order=3,
             phase_type="coding",
         )
-        current = Ticket.objects.create(
-            ticket_type="phase",
-            parent=self.project,
-            template=self.template,
+        current = ProjectPhase.objects.create(
+            project=self.project,
             template_phase=third_phase,
-            title="製造",
+            phase_type=third_phase.phase_type,
+            sequence_no=third_phase.order,
             status="in_progress",
-            reporter=self.assignee,
         )
-        current.reviewers.add(self.reviewer)
+        PhaseMember.objects.create(phase=current, user=self.reviewer, role="reviewer")
         third_phase.reject_to_phases.add(self.first.template_phase, self.second.template_phase)
 
         self.client.login(username="reviewer", password="pass")
@@ -189,7 +232,7 @@ class ApprovalWorkflowTests(TestCase):
         self.assertEqual(self.first.status, "in_progress")
         self.assertEqual(self.second.status, "not_started")
         self.assertEqual(current.status, "not_started")
-        self.assertTrue(current.audit_events.filter(action="returned").exists())
+        self.assertTrue(current.stage_update_histories.filter(action="returned").exists())
 
     def test_workflow_return_rejects_a_target_not_allowed_by_template(self):
         self.first.status = "completed"
@@ -227,7 +270,7 @@ class ApprovalWorkflowTests(TestCase):
             reverse("tickets:detail", args=[self.project.id]),
             {
                 "action": "update_phase_assignees",
-                "phase_ticket_id": str(self.first.id),
+                "phase_id": str(self.first.id),
                 "assignees": [str(replacement.id)],
             },
         )
@@ -249,7 +292,7 @@ class ApprovalWorkflowTests(TestCase):
             reverse("tickets:detail", args=[self.project.id]),
             {
                 "action": "update_phase_assignees",
-                "phase_ticket_id": str(self.first.id),
+                "phase_id": str(self.first.id),
                 "assignees": [],
             },
         )
@@ -427,7 +470,7 @@ class ApprovalWorkflowTests(TestCase):
             reverse("tickets:detail", args=[self.project.id]),
             {
                 "action": "register_stage_artifact",
-                "phase_ticket_id": self.first.id,
+                "phase_id": self.first.id,
                 f"artifact_{self.first.id}-output_type": definition.output_type,
                 f"artifact_{self.first.id}-alfresco_node_id": "node-123",
                 f"artifact_{self.first.id}-version_id": "1.0",

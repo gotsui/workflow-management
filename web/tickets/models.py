@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
@@ -42,8 +43,8 @@ class ProcessTemplate(models.Model):
     updated_at = models.DateTimeField("更新日時", auto_now=True)
 
     class Meta:
-        verbose_name = "工程テンプレート"
-        verbose_name_plural = "工程テンプレート"
+        verbose_name = "V字モデルテンプレート"
+        verbose_name_plural = "V字モデルテンプレート"
         ordering = ["name"]
 
     def __str__(self) -> str:
@@ -142,106 +143,40 @@ class ProcessTemplatePhaseOutput(models.Model):
         ]
 
 
-class Ticket(models.Model):
-    TICKET_TYPE_CHOICES = [
-        ("project", "案件"),
-        ("phase", "工程"),
-        ("task", "作業"),
-    ]
-    STATUS_CHOICES = [
-        ("not_started", "未着手"),
-        ("in_progress", "対応中"),
-        ("ready_for_application", "申請可能"),
-        ("pending_approval", "確認待ち"),
-        ("rejected", "差し戻し"),
-        ("completed", "完了"),
-        ("closed", "クローズ"),
-    ]
-    code = models.CharField("案件コード", max_length=100, unique=True, null=True, blank=True)
- 
-    ticket_type = models.CharField(
-        "チケット種別",
-        max_length=20,
-        choices=TICKET_TYPE_CHOICES,
-        default="project",
-    )
-    parent = models.ForeignKey(
-        "self",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="children",
-        verbose_name="親チケット",
-    )
+class Project(models.Model):
+    code = models.CharField(max_length=100, unique=True, null=True, blank=True)
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    status = models.CharField(max_length=24)
     template = models.ForeignKey(
         ProcessTemplate,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
-        related_name="tickets",
-        verbose_name="適用工程テンプレート",
     )
-    template_phase = models.ForeignKey(
-        ProcessTemplatePhase,
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="tickets",
-        verbose_name="対応テンプレート工程",
-    )
-    title = models.CharField("件名", max_length=200)
-    description = models.TextField("内容", blank=True)
-    due_date = models.DateField("期日", null=True, blank=True)
-    status = models.CharField(
-        "チケット状態",
-        max_length=24,
-        choices=STATUS_CHOICES,
-        default="in_progress",
-    )
-    upstream_repo = models.ForeignKey(
+    upstream_repository = models.ForeignKey(
         UpstreamRepository,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
-        related_name="tickets",
-        verbose_name="本流リポジトリ",
     )
-    target_namespace = models.CharField(
-        "Fork先ネームスペース",
-        max_length=255,
-        blank=True,
-    )
-    forked_url = models.URLField("Fork先URL", blank=True)
-    forked_project_id = models.PositiveIntegerField(
-        "Fork先プロジェクトID",
-        null=True,
-        blank=True,
-    )
-    base_commit_sha = models.CharField("改修前SHA", max_length=40, blank=True)
-    assignees = models.ManyToManyField(
-        settings.AUTH_USER_MODEL,
-        blank=True,
-        related_name="assigned_tickets",
-        verbose_name="担当者",
-    )
-    reviewers = models.ManyToManyField(
-        settings.AUTH_USER_MODEL,
-        blank=True,
-        related_name="reviewing_tickets",
-        verbose_name="確認者",
-    )
+    target_namespace = models.CharField(max_length=255, blank=True)
+    forked_url = models.URLField(blank=True)
+    forked_project_id = models.PositiveIntegerField(null=True, blank=True)
+    base_commit_sha = models.CharField(max_length=40, blank=True)
     reporter = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
-        related_name="reported_tickets",
-        verbose_name="起票者",
+        related_name="erd_reported_projects",
     )
-    created_at = models.DateTimeField("作成日時", auto_now_add=True)
-    updated_at = models.DateTimeField("更新日時", auto_now=True)
-    started_at = models.DateTimeField("開始日時", null=True, blank=True)
-    completed_at = models.DateTimeField("完了日時", null=True, blank=True)
+    due_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        db_table = "project"
+        verbose_name = "案件"
+        verbose_name_plural = "案件"
         ordering = ["-id"]
 
     @property
@@ -251,60 +186,135 @@ class Ticket(models.Model):
         return self.due_date < timezone.localdate()
 
     @property
-    def root_ticket(self) -> "Ticket":
-        curr = self
-        while curr.parent is not None:
-            curr = curr.parent
-        return curr
+    def assignees(self):
+        return get_user_model().objects.filter(
+            project_memberships__project=self,
+            project_memberships__role="assignee",
+        ).distinct()
+
+    @property
+    def reviewers(self):
+        return get_user_model().objects.filter(
+            project_memberships__project=self,
+            project_memberships__role="reviewer",
+        ).distinct()
+
+    def get_status_display(self) -> str:
+        choices = dict([
+            ("not_started", "未着手"),
+            ("in_progress", "対応中"),
+            ("ready_for_application", "確認待ち"),
+            ("rejected", "差し戻し"),
+            ("completed", "完了"),
+            ("closed", "クローズ"),
+        ])
+        return choices.get(self.status, self.status)
 
 
-class TicketOutput(models.Model):
-    STAGE_CHOICES = [
-        ("fork_main", "Fork先 develop → main"),
-        ("upstream_develop", "Fork元 develop への反映 MR"),
-    ]
-    STATUS_CHOICES = [
-        ("pending_approval", "承認待ち"),
-        ("merged", "マージ済み"),
-        ("building", "ビルド中"),
-        ("build_passed", "ビルド成功・テスト待ち"),
-        ("build_failed", "ビルド失敗"),
-        ("test_passed", "テスト完了"),
-    ]
-
-    ticket = models.ForeignKey(
-        "Ticket",
-        on_delete=models.CASCADE,
-        related_name="outputs",
-    )
-    stage = models.CharField("段階", max_length=24, choices=STAGE_CHOICES)
-    target_project_id = models.PositiveIntegerField("MR作成先プロジェクトID")
-    mr_iid = models.PositiveIntegerField("MR IID")
-    mr_url = models.URLField("MR URL")
-    status = models.CharField(
-        "状態",
-        max_length=24,
-        choices=STATUS_CHOICES,
-        default="pending_approval",
-    )
-    approved_at = models.DateTimeField("承認日時", null=True, blank=True)
-    pipeline_id = models.PositiveIntegerField("パイプラインID", null=True, blank=True)
-    pipeline_url = models.URLField("パイプラインURL", blank=True)
-    artifact_url = models.URLField("ビルド成果物URL", blank=True)
-    head_commit_sha = models.CharField("完了時点SHA", max_length=40, blank=True)
-    approved_by = models.ForeignKey(
+class ProjectMember(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="members")
+    user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="approved_ticket_outputs",
+        on_delete=models.CASCADE,
+        related_name="project_memberships",
     )
+    role = models.CharField(max_length=30)
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        db_table = "project_member"
+        verbose_name = "案件メンバー"
+        verbose_name_plural = "案件メンバー"
         constraints = [
             models.UniqueConstraint(
-                fields=["ticket", "stage", "mr_iid"],
-                name="uniq_ticket_output_stage_mr",
+                fields=["project", "user", "role"],
+                name="uniq_project_member_user_role",
+            )
+        ]
+
+
+class ProjectPhase(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="phases")
+    template_phase = models.ForeignKey(
+        ProcessTemplatePhase,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+    )
+    phase_type = models.CharField(max_length=20, blank=True)
+    sequence_no = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=24)
+    due_date = models.DateField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "project_phase"
+        verbose_name = "案件工程"
+        verbose_name_plural = "案件工程"
+        ordering = ["sequence_no", "id"]
+
+    @property
+    def title(self) -> str:
+        name = (
+            self.template_phase.get_phase_type_display()
+            if self.template_phase
+            else self.phase_type
+        )
+        return f"[{name}] {self.project.title}"
+
+    @property
+    def assignees(self):
+        return get_user_model().objects.filter(
+            phase_memberships__phase=self,
+            phase_memberships__role="assignee",
+        ).distinct()
+
+    @property
+    def reviewers(self):
+        return get_user_model().objects.filter(
+            phase_memberships__phase=self,
+            phase_memberships__role="reviewer",
+        ).distinct()
+
+    @property
+    def is_overdue(self) -> bool:
+        if not self.due_date or self.status == "completed":
+            return False
+        return self.due_date < timezone.localdate()
+
+    def get_status_display(self) -> str:
+        choices = dict([
+            ("not_started", "未着手"),
+            ("in_progress", "対応中"),
+            ("ready_for_application", "申請可能"),
+            ("pending_approval", "確認待ち"),
+            ("rejected", "差し戻し"),
+            ("completed", "完了"),
+            ("closed", "クローズ"),
+        ])
+        return choices.get(self.status, self.status)
+
+
+class PhaseMember(models.Model):
+    phase = models.ForeignKey(ProjectPhase, on_delete=models.CASCADE, related_name="members")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="phase_memberships",
+    )
+    role = models.CharField(max_length=30)
+
+    class Meta:
+        db_table = "phase_member"
+        verbose_name = "工程メンバー"
+        verbose_name_plural = "工程メンバー"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["phase", "user", "role"],
+                name="uniq_phase_member_user_role",
             )
         ]
 
@@ -319,7 +329,7 @@ class StageArtifact(models.Model):
     ]
 
     stage = models.ForeignKey(
-        Ticket,
+        ProjectPhase,
         on_delete=models.CASCADE,
         related_name="stage_artifacts",
         verbose_name="工程",
@@ -353,6 +363,8 @@ class StageArtifact(models.Model):
     updated_at = models.DateTimeField("更新日時", auto_now=True)
 
     class Meta:
+        verbose_name = "工程成果物参照"
+        verbose_name_plural = "工程成果物参照"
         ordering = ["stage", "output_type"]
         constraints = [
             models.UniqueConstraint(
@@ -406,13 +418,13 @@ class MergeRequestTracking(models.Model):
     ]
 
     project = models.ForeignKey(
-        Ticket,
+        Project,
         on_delete=models.CASCADE,
         related_name="project_merge_requests",
         verbose_name="案件",
     )
     stage = models.ForeignKey(
-        Ticket,
+        ProjectPhase,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -443,10 +455,41 @@ class MergeRequestTracking(models.Model):
     updated_at = models.DateTimeField("更新日時", auto_now=True)
 
     class Meta:
+        verbose_name = "MR追跡"
+        verbose_name_plural = "MR追跡"
         constraints = [
             models.UniqueConstraint(
                 fields=["target_project_id", "mr_iid"],
                 name="uniq_mr_tracking_project_iid",
+            )
+        ]
+
+
+class ApprovalChain(models.Model):
+    CHAIN_STATUS_CHOICES = [
+        ("open", "申請中"),
+        ("closed", "クローズ"),
+    ]
+
+    phase = models.ForeignKey(
+        ProjectPhase,
+        on_delete=models.CASCADE,
+        related_name="approval_chains",
+    )
+    cycle = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=20, choices=CHAIN_STATUS_CHOICES, default="open")
+    closed_reason = models.CharField(max_length=30, blank=True)
+    opened_at = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "approval_chain"
+        verbose_name = "申請チェーン"
+        verbose_name_plural = "申請チェーン"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["phase", "cycle"],
+                name="uniq_project_phase_chain_cycle",
             )
         ]
 
@@ -462,8 +505,15 @@ class ApprovalApplication(models.Model):
         ("closed", "クローズ"),
     ]
 
+    chain = models.ForeignKey(
+        ApprovalChain,
+        on_delete=models.CASCADE,
+        related_name="applications",
+        null=True,
+        blank=True,
+    )
     stage = models.ForeignKey(
-        Ticket,
+        ProjectPhase,
         on_delete=models.CASCADE,
         related_name="approval_applications",
         verbose_name="工程チケット",
@@ -496,6 +546,8 @@ class ApprovalApplication(models.Model):
     snapshots = models.JSONField("申請時スナップショット", default=list, blank=True)
 
     class Meta:
+        verbose_name = "承認申請"
+        verbose_name_plural = "承認申請"
         ordering = ["-submitted_at", "-id"]
         constraints = [
             models.UniqueConstraint(
@@ -512,6 +564,32 @@ class ApprovalApplication(models.Model):
             if original_snapshots != self.snapshots:
                 raise ValidationError("Approval application snapshots are immutable")
         super().save(*args, **kwargs)
+
+
+class ApplicationSnapshotItem(models.Model):
+    application = models.ForeignKey(
+        ApprovalApplication,
+        on_delete=models.CASCADE,
+        related_name="snapshot_items",
+    )
+    output_type = models.CharField(max_length=50, blank=True)
+    kind = models.CharField(max_length=20)
+    version_id = models.CharField(max_length=200, blank=True)
+    content_hash = models.CharField(max_length=128, blank=True)
+    commit_sha = models.CharField(max_length=40, blank=True)
+    artifact_uri = models.CharField(max_length=500, blank=True)
+    artifact_hash = models.CharField(max_length=128, blank=True)
+    pipeline_id = models.PositiveIntegerField(null=True, blank=True)
+    mr_iid = models.PositiveIntegerField(null=True, blank=True)
+    mr_url = models.URLField(blank=True)
+    reference = models.CharField(max_length=500, blank=True)
+    parsed_metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "application_snapshot_item"
+        verbose_name = "申請スナップショット明細"
+        verbose_name_plural = "申請スナップショット明細"
 
 
 class ApprovalHistory(models.Model):
@@ -539,6 +617,8 @@ class ApprovalHistory(models.Model):
     decided_at = models.DateTimeField("判断日時", auto_now_add=True)
 
     class Meta:
+        verbose_name = "承認履歴"
+        verbose_name_plural = "承認履歴"
         ordering = ["decided_at", "id"]
         constraints = [
             models.UniqueConstraint(
@@ -558,42 +638,36 @@ class UpdateHistory(models.Model):
         ("chain_closed", "申請チェーンクローズ"),
     ]
 
-    ticket = models.ForeignKey(
-        Ticket,
-        on_delete=models.CASCADE,
-        related_name="audit_events",
-        verbose_name="チケット",
-    )
     application = models.ForeignKey(
         ApprovalApplication,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="audit_events",
+        related_name="update_histories",
         verbose_name="承認申請",
     )
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
-        related_name="ticket_audit_events",
+        related_name="acted_update_histories",
         verbose_name="操作者",
         null=True,
         blank=True,
     )
     project = models.ForeignKey(
-        Ticket,
+        Project,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="project_audit_events",
+        related_name="project_update_histories",
         verbose_name="案件",
     )
     stage = models.ForeignKey(
-        Ticket,
+        ProjectPhase,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="stage_audit_events",
+        related_name="stage_update_histories",
         verbose_name="工程",
     )
     actor_type = models.CharField("操作者種別", max_length=20, default="user")
@@ -606,6 +680,9 @@ class UpdateHistory(models.Model):
     created_at = models.DateTimeField("操作日時", auto_now_add=True)
 
     class Meta:
+        db_table = "update_history"
+        verbose_name = "更新履歴"
+        verbose_name_plural = "更新履歴"
         ordering = ["-created_at", "-id"]
         indexes = [
             models.Index(fields=["project", "created_at"], name="audit_project_time_idx"),
@@ -638,6 +715,11 @@ class HistoryDetail(models.Model):
     )
     created_at = models.DateTimeField("変更日時", auto_now_add=True)
 
+    class Meta:
+        db_table = "update_history_detail"
+        verbose_name = "更新履歴詳細"
+        verbose_name_plural = "更新履歴詳細"
+
 
 class UserExternalAccount(models.Model):
     user = models.OneToOneField(
@@ -652,6 +734,10 @@ class UserExternalAccount(models.Model):
     created_at = models.DateTimeField("作成日時", auto_now_add=True)
     updated_at = models.DateTimeField("更新日時", auto_now=True)
 
+    class Meta:
+        verbose_name = "外部アカウント連携"
+        verbose_name_plural = "外部アカウント連携"
+
 
 class ProjectWorkspace(models.Model):
     STATUS_CHOICES = [
@@ -662,7 +748,7 @@ class ProjectWorkspace(models.Model):
     ]
 
     project = models.ForeignKey(
-        Ticket,
+        Project,
         on_delete=models.CASCADE,
         related_name="workspaces",
     )
@@ -686,6 +772,8 @@ class ProjectWorkspace(models.Model):
     updated_at = models.DateTimeField("更新日時", auto_now=True)
 
     class Meta:
+        verbose_name = "案件作業領域"
+        verbose_name_plural = "案件作業領域"
         constraints = [
             models.UniqueConstraint(
                 fields=["project", "user"],
@@ -709,6 +797,8 @@ class IdempotencyRecord(models.Model):
     expires_at = models.DateTimeField("有効期限", null=True, blank=True)
 
     class Meta:
+        verbose_name = "冪等管理"
+        verbose_name_plural = "冪等管理"
         constraints = [
             models.UniqueConstraint(
                 fields=["scope", "key"],
@@ -726,8 +816,8 @@ class IntegrationOutbox(models.Model):
     ]
 
     job_type = models.CharField("ジョブ種別", max_length=100)
-    project = models.ForeignKey(Ticket, on_delete=models.CASCADE, null=True, blank=True)
-    stage = models.ForeignKey(Ticket, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, null=True, blank=True)
+    stage = models.ForeignKey(ProjectPhase, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
     application = models.ForeignKey(
         ApprovalApplication,
         on_delete=models.CASCADE,
@@ -740,3 +830,7 @@ class IntegrationOutbox(models.Model):
     last_error = models.TextField("最終エラー", blank=True)
     created_at = models.DateTimeField("作成日時", auto_now_add=True)
     updated_at = models.DateTimeField("更新日時", auto_now=True)
+
+    class Meta:
+        verbose_name = "外部連携ジョブ"
+        verbose_name_plural = "外部連携ジョブ"

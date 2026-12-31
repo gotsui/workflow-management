@@ -3,6 +3,7 @@ import json
 import os
 import re
 from types import SimpleNamespace
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db import models, transaction
@@ -11,28 +12,34 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
+
 from .forms import (
     ProcessTemplateForm,
     ProcessTemplatePhaseFormSet,
     ProcessTemplatePhaseOutputForm,
     ProcessTemplatePhaseOutputFormSet,
+    ProjectAssigneesForm,
+    ProjectCreateForm,
+    ProjectReviewersForm,
     StageArtifactForm,
-    TicketAssigneesForm,
-    TicketCreateForm,
-    TicketReviewersForm,
     UpstreamRepositoryForm,
 )
 from .models import (
     ApprovalApplication,
+    ApprovalChain,
     ApprovalHistory,
-    UpdateHistory,
+    ApplicationSnapshotItem,
+    MergeRequestTracking,
+    PhaseMember,
     ProcessTemplate,
     ProcessTemplatePhase,
     ProcessTemplatePhaseOutput,
+    Project,
+    ProjectMember,
+    ProjectPhase,
     StageArtifact,
-    Ticket,
-    TicketOutput,
     UpstreamRepository,
+    UpdateHistory,
 )
 from .tasks import (
     enqueue_create_upstream_mr,
@@ -42,54 +49,59 @@ from .tasks import (
 )
 
 
-TICKET_PATH_RE = re.compile(r"^ticket-(\d+)$")
-
-# 管理者チェック用デコレータ
+PROJECT_PATH_RE = re.compile(r"^ticket-(\d+)$")
 staff_required = user_passes_test(lambda u: u.is_staff)
 
 
-def _get_open_chain_cycle(ticket: Ticket) -> int:
+def _get_open_chain_cycle(phase: ProjectPhase) -> int:
     chain = (
-        ApprovalApplication.objects.filter(stage=ticket, chain_status="open")
+        ApprovalApplication.objects.filter(stage=phase, chain_status="open")
         .order_by("-chain_cycle")
         .first()
     )
     if chain:
         return chain.chain_cycle
-    latest_cycle = ApprovalApplication.objects.filter(stage=ticket).aggregate(
-        models.Max("chain_cycle")
-    )["chain_cycle__max"] or 0
+    latest_cycle = (
+        ApprovalApplication.objects.filter(stage=phase).aggregate(models.Max("chain_cycle"))["chain_cycle__max"]
+        or 0
+    )
     return latest_cycle + 1
 
 
-def _snapshot_application(ticket: Ticket) -> list[dict]:
-    root = ticket.root_ticket
+def _snapshot_application(phase: ProjectPhase) -> list[dict]:
+    project = phase.project
     snapshots = []
-    stage = ticket
-    for artifact in stage.stage_artifacts.all():
-        snapshots.append({
+    seen = set()
+
+    def add_snapshot(snapshot: dict) -> None:
+        key = (
+            snapshot.get("kind"),
+            snapshot.get("output_type"),
+            snapshot.get("reference"),
+            snapshot.get("commit_sha"),
+            snapshot.get("artifact_uri"),
+            snapshot.get("mr_iid"),
+        )
+        if key not in seen:
+            seen.add(key)
+            snapshots.append(snapshot)
+
+    for artifact in phase.stage_artifacts.all():
+        add_snapshot({
             "kind": (
-                "document"
-                if artifact.output_type.startswith("document")
+                "document" if artifact.output_type.startswith("document")
                 or artifact.output_type.startswith("test_report")
-                else "evidence"
-                if artifact.output_type.startswith("evidence")
-                else "build"
-                if artifact.output_type.startswith("build")
-                else "mr"
-                if artifact.output_type.startswith("mr") or "mr_" in artifact.output_type
+                else "evidence" if artifact.output_type.startswith("evidence")
+                else "build" if artifact.output_type.startswith("build")
+                else "mr" if artifact.output_type.startswith("mr") or "mr_" in artifact.output_type
                 else "code"
             ),
             "output_type": artifact.output_type,
-            "reference": artifact.mr_url or artifact.artifact_uri,
+            "reference": artifact.mr_url or artifact.artifact_uri or artifact.alfresco_node_id,
             "version_id": artifact.version_id,
             "content_hash": artifact.content_hash or artifact.artifact_hash,
             "commit_sha": artifact.commit_sha,
-            "artifact_id": (
-                str(artifact.pipeline_id)
-                if artifact.pipeline_id
-                else artifact.alfresco_node_id
-            ),
+            "artifact_id": str(artifact.pipeline_id) if artifact.pipeline_id else artifact.alfresco_node_id,
             "artifact_uri": artifact.artifact_uri,
             "artifact_hash": artifact.artifact_hash,
             "pipeline_id": artifact.pipeline_id,
@@ -97,373 +109,261 @@ def _snapshot_application(ticket: Ticket) -> list[dict]:
             "mr_url": artifact.mr_url,
             "parsed_metadata": artifact.metadata,
         })
-    if root.base_commit_sha:
-        snapshots.append({
-            "kind": "code",
-            "output_type": "source_code",
-            "commit_sha": root.base_commit_sha,
-        })
-    elif not root.outputs.exists():
-        snapshots.append({
-            "kind": "code",
-            "reference": "commit-sha-not-recorded",
-        })
-    for output in root.outputs.all():
-        kind = "build" if output.pipeline_id or output.artifact_url else "code"
-        snapshots.append({
+
+    for mr in project.project_merge_requests.all():
+        kind = "build" if mr.pipeline_id or mr.artifact_uri else "code"
+        add_snapshot({
             "kind": kind,
             "output_type": (
-                "build_artifact"
-                if kind == "build"
-                else "upstream_mr" if output.stage == "upstream_develop"
+                "build_artifact" if kind == "build"
+                else "upstream_mr" if mr.purpose == "upstream_develop"
                 else "mr_develop_to_main"
             ),
-            "reference": output.mr_url,
-            "commit_sha": output.head_commit_sha,
-            "pipeline_id": output.pipeline_id,
-            "artifact_id": str(output.pipeline_id) if output.pipeline_id else "",
-            "artifact_uri": output.artifact_url,
-            "content_hash": output.artifact_url,
-            "mr_iid": output.mr_iid,
-            "mr_url": output.mr_url,
+            "reference": mr.mr_url,
+            "commit_sha": mr.head_commit_sha,
+            "pipeline_id": mr.pipeline_id,
+            "artifact_id": str(mr.pipeline_id) if mr.pipeline_id else "",
+            "artifact_uri": mr.artifact_uri,
+            "content_hash": mr.artifact_uri,
+            "mr_iid": mr.mr_iid,
+            "mr_url": mr.mr_url,
             "parsed_metadata": {
-                "stage": output.stage,
-                "mr_iid": output.mr_iid,
-                "output_status": output.status,
+                "purpose": mr.purpose,
+                "mr_iid": mr.mr_iid,
+                "output_status": mr.status,
             },
         })
     return snapshots
 
 
 @login_required
-def ticket_list_view(request):
-    tickets = (
-        Ticket.objects.filter(parent__isnull=True)
-        .select_related("reporter", "upstream_repo", "template")
-        .prefetch_related("assignees", "outputs")
+def project_list_view(request):
+    projects = (
+        Project.objects.select_related("reporter", "upstream_repository", "template")
+        .prefetch_related("project_merge_requests")
         .all()
     )
-    return render(request, "tickets/list.html", {"tickets": tickets})
+    return render(request, "tickets/list.html", {"projects": projects})
 
 
 @login_required
 @staff_required
 @transaction.atomic
-def ticket_create_view(request):
+def project_create_view(request):
     User = get_user_model()
     users = list(User.objects.filter(is_active=True).order_by("username"))
     templates = list(ProcessTemplate.objects.prefetch_related("phases").all())
-
-    # テンプレート別の工程定義（HTML描画＆JS切り替え用）
     template_phases_map = {
         tpl.id: [
-            {
-                "id": p.id,
-                "order": p.order,
-                "name": p.get_phase_type_display(),
-            }
+            {"id": p.id, "order": p.order, "name": p.get_phase_type_display()}
             for p in tpl.phases.all()
         ]
         for tpl in templates
     }
 
     if request.method == "POST":
-        form = TicketCreateForm(request.POST)
+        form = ProjectCreateForm(request.POST)
         if form.is_valid():
-            ticket = form.save(commit=False)
-            ticket.ticket_type = "project"
-            ticket.reporter = request.user
-            ticket.save()
-            form.save_m2m()
+            project = form.save(commit=False)
+            project.status = "in_progress"
+            project.reporter = request.user
+            project.save()
 
-            selected_tpl = ticket.template
-            if selected_tpl:
-                all_phase_assignees = set(ticket.assignees.all())
-                all_phase_reviewers = set(ticket.reviewers.all())
+            for user in form.cleaned_data["assignees"]:
+                ProjectMember.objects.get_or_create(project=project, user=user, role="assignee")
+            for user in form.cleaned_data["reviewers"]:
+                ProjectMember.objects.get_or_create(project=project, user=user, role="reviewer")
 
-                for idx, tpl_phase in enumerate(selected_tpl.phases.all()):
+            all_phase_assignees = set(form.cleaned_data["assignees"])
+            all_phase_reviewers = set(form.cleaned_data["reviewers"])
+            if project.template:
+                for tpl_phase in project.template.phases.all():
                     prefix = f"phase_{tpl_phase.id}_"
-                    assignee_id = request.POST.get(f"{prefix}assignee") or None
-                    reviewer_id = request.POST.get(f"{prefix}reviewer") or None
-                    phase_due = request.POST.get(f"{prefix}due_date") or None
-
-                    child = Ticket.objects.create(
-                        ticket_type="phase",
-                        parent=ticket,
-                        template=selected_tpl,
+                    phase = ProjectPhase.objects.create(
+                        project=project,
                         template_phase=tpl_phase,
-                        title=f"[{tpl_phase.get_phase_type_display()}] {ticket.title}",
-                        due_date=phase_due,
-                        status="in_progress" if idx == 0 else "not_started",
-                        reporter=request.user,
+                        phase_type=tpl_phase.phase_type,
+                        sequence_no=tpl_phase.order,
+                        status="in_progress" if tpl_phase.order == 1 else "not_started",
+                        due_date=request.POST.get(f"{prefix}due_date") or None,
                     )
+                    assignee_id = request.POST.get(f"{prefix}assignee")
+                    reviewer_id = request.POST.get(f"{prefix}reviewer")
                     if assignee_id:
-                        u_ass = User.objects.filter(pk=assignee_id).first()
-                        if u_ass:
-                            child.assignees.add(u_ass)
-                            all_phase_assignees.add(u_ass)
+                        assignee = User.objects.filter(pk=assignee_id).first()
+                        if assignee:
+                            PhaseMember.objects.get_or_create(phase=phase, user=assignee, role="assignee")
+                            ProjectMember.objects.get_or_create(project=project, user=assignee, role="assignee")
+                            all_phase_assignees.add(assignee)
                     if reviewer_id:
-                        u_rev = User.objects.filter(pk=reviewer_id).first()
-                        if u_rev:
-                            child.reviewers.add(u_rev)
-                            all_phase_reviewers.add(u_rev)
+                        reviewer = User.objects.filter(pk=reviewer_id).first()
+                        if reviewer:
+                            PhaseMember.objects.get_or_create(phase=phase, user=reviewer, role="reviewer")
+                            ProjectMember.objects.get_or_create(project=project, user=reviewer, role="reviewer")
+                            all_phase_reviewers.add(reviewer)
 
-                # 各工程の担当者・確認者を親案件にも集約（dev-server clone＆確認者権限に連動）
-                if all_phase_assignees:
-                    ticket.assignees.set(all_phase_assignees)
-                if all_phase_reviewers:
-                    ticket.reviewers.set(all_phase_reviewers)
-
-            enqueue_gitlab_fork(ticket)
-            return redirect("tickets:detail", ticket_id=ticket.id)
+            enqueue_gitlab_fork(project)
+            return redirect("tickets:detail", project_id=project.id)
     else:
-        form = TicketCreateForm()
+        form = ProjectCreateForm()
 
-    return render(
-        request,
-        "tickets/create.html",
-        {
-            "form": form,
-            "templates": templates,
-            "template_phases_map": template_phases_map,
-            "users": users,
-        },
-    )
+    return render(request, "tickets/create.html", {
+        "form": form,
+        "templates": templates,
+        "template_phases_map": template_phases_map,
+        "users": users,
+    })
 
 
 @login_required
-def ticket_detail_view(request, ticket_id: int):
-    ticket = get_object_or_404(
-        Ticket.objects.select_related(
-            "reporter", "upstream_repo", "template", "template_phase", "parent"
-        ).prefetch_related(
-            "assignees",
-            "reviewers",
-            "outputs",
-        ),
-        pk=ticket_id,
+def project_detail_view(request, project_id: int):
+    project = get_object_or_404(
+        Project.objects.select_related("reporter", "upstream_repository", "template"),
+        pk=project_id,
     )
-    if ticket.ticket_type != "project":
-        return redirect("tickets:detail", ticket_id=ticket.root_ticket.id)
     submitted_artifact_form = None
+
     if request.method == "POST" and request.POST.get("action") == "register_stage_artifact":
-        phase_ticket_id = request.POST.get("phase_ticket_id")
-        phase_ticket = get_object_or_404(
-            Ticket,
-            pk=phase_ticket_id,
-            parent=ticket,
-            ticket_type="phase",
+        phase_id = request.POST.get("phase_id")
+        phase = get_object_or_404(
+            ProjectPhase,
+            pk=phase_id,
+            project=project,
             status__in=("in_progress", "rejected"),
         )
-        if not (
-            request.user.is_staff
-            or phase_ticket.assignees.filter(pk=request.user.pk).exists()
-            or ticket.assignees.filter(pk=request.user.pk).exists()
-        ):
+        if not (request.user.is_staff or phase.assignees.filter(pk=request.user.pk).exists() or project.assignees.filter(pk=request.user.pk).exists()):
             return HttpResponseForbidden("この工程のOutput登録権限がありません。")
         available_output_types = set(
-            phase_ticket.template_phase.output_definitions.values_list(
-                "output_type", flat=True
-            )
-            if phase_ticket.template_phase
-            else []
+            phase.template_phase.output_definitions.values_list("output_type", flat=True)
+            if phase.template_phase else []
         )
         output_choices = [
-            choice
-            for choice in StageArtifactForm().fields["output_type"].choices
+            choice for choice in StageArtifactForm().fields["output_type"].choices
             if choice[0] in available_output_types
         ]
         submitted_artifact_form = StageArtifactForm(
             request.POST,
-            prefix=f"artifact_{phase_ticket.id}",
+            prefix=f"artifact_{phase.id}",
             output_choices=output_choices or None,
         )
         if submitted_artifact_form.is_valid():
             values = submitted_artifact_form.cleaned_data
-            output_definition = (
-                phase_ticket.template_phase.output_definitions.filter(
-                    output_type=values["output_type"]
-                ).first()
-                if phase_ticket.template_phase
-                else None
+            definition = (
+                phase.template_phase.output_definitions.filter(output_type=values["output_type"]).first()
+                if phase.template_phase else None
             )
-            candidate = StageArtifact(
-                stage=phase_ticket,
-                **values,
-            )
+            candidate = StageArtifact(stage=phase, **values)
             artifact_status = (
-                "ready"
-                if candidate.is_complete(
-                    output_definition.validation_rule if output_definition else None
-                )
+                "ready" if candidate.is_complete(definition.validation_rule if definition else None)
                 else "draft"
             )
             StageArtifact.objects.update_or_create(
-                stage=phase_ticket,
+                stage=phase,
                 output_type=values["output_type"],
-                defaults={
-                    **values,
-                    "stage": phase_ticket,
-                    "updated_by": request.user,
-                    "status": artifact_status,
-                },
+                defaults={**values, "stage": phase, "updated_by": request.user, "status": artifact_status},
             )
-            return redirect("tickets:detail", ticket_id=ticket.id)
-    assignees_form = TicketAssigneesForm(instance=ticket)
-    reviewers_form = TicketReviewersForm(instance=ticket)
+            return redirect("tickets:detail", project_id=project.id)
+
+    assignees_form = ProjectAssigneesForm(instance=project)
+    reviewers_form = ProjectReviewersForm(instance=project)
     submitted_phase_assignee_form = None
-    submitted_phase_ticket_id = None
+    submitted_phase_id = None
+
     if request.method == "POST" and request.user.is_staff:
         action = request.POST.get("action")
         if action == "update_assignees":
-            before_usernames = set(ticket.assignees.values_list("username", flat=True))
-            assignees_form = TicketAssigneesForm(request.POST, instance=ticket)
+            before_ids = set(project.assignees.values_list("id", flat=True))
+            assignees_form = ProjectAssigneesForm(request.POST, instance=project)
             if assignees_form.is_valid():
-                ticket = assignees_form.save()
-                after_usernames = set(ticket.assignees.values_list("username", flat=True))
-                enqueue_dev_clones(ticket, sorted(after_usernames - before_usernames))
-                return redirect("tickets:detail", ticket_id=ticket.id)
+                assignees_form.save()
+                after_ids = set(project.assignees.values_list("id", flat=True))
+                added = get_user_model().objects.filter(id__in=after_ids - before_ids)
+                enqueue_dev_clones(project, sorted(added.values_list("username", flat=True)))
+                return redirect("tickets:detail", project_id=project.id)
         elif action == "update_reviewers":
-            reviewers_form = TicketReviewersForm(request.POST, instance=ticket)
+            reviewers_form = ProjectReviewersForm(request.POST, instance=project)
             if reviewers_form.is_valid():
                 reviewers_form.save()
-                return redirect("tickets:detail", ticket_id=ticket.id)
+                return redirect("tickets:detail", project_id=project.id)
         elif action == "update_phase_assignees":
-            phase_ticket = get_object_or_404(
-                Ticket,
-                pk=request.POST.get("phase_ticket_id"),
-                parent=ticket,
-                ticket_type="phase",
-            )
-            phase_assignees_form = TicketAssigneesForm(
-                request.POST,
-                instance=phase_ticket,
-            )
+            phase = get_object_or_404(ProjectPhase, pk=request.POST.get("phase_id"), project=project)
+            previous_ids = set(phase.assignees.values_list("id", flat=True))
+            phase_assignees_form = ProjectAssigneesForm(request.POST, instance=phase)
             if phase_assignees_form.is_valid():
-                previous_assignee_ids = set(
-                    phase_ticket.assignees.values_list("id", flat=True)
-                )
                 with transaction.atomic():
-                    phase_ticket = phase_assignees_form.save()
-                    added_assignees = list(
-                        phase_ticket.assignees.exclude(
-                            id__in=previous_assignee_ids
-                        )
-                    )
+                    phase_assignees_form.save()
+                    added_assignees = phase.assignees.exclude(id__in=previous_ids)
+                    for assignee in added_assignees:
+                        ProjectMember.objects.get_or_create(project=project, user=assignee, role="assignee")
                     if added_assignees:
-                        existing_project_assignee_ids = set(
-                            ticket.assignees.values_list("id", flat=True)
-                        )
-                        ticket.assignees.add(*added_assignees)
-                        new_project_assignees = [
-                            user
-                            for user in added_assignees
-                            if user.id not in existing_project_assignee_ids
-                        ]
-                        enqueue_dev_clones(
-                            ticket,
-                            sorted(user.username for user in new_project_assignees),
-                        )
-                return redirect("tickets:detail", ticket_id=ticket.id)
+                        enqueue_dev_clones(project, sorted(added_assignees.values_list("username", flat=True)))
+                return redirect("tickets:detail", project_id=project.id)
             submitted_phase_assignee_form = phase_assignees_form
-            submitted_phase_ticket_id = phase_ticket.id
+            submitted_phase_id = phase.id
     elif request.method == "POST" and request.POST.get("action") == "update_phase_assignees":
         return HttpResponseForbidden("工程担当者の変更は管理者のみ実行できます。")
-    outputs = ticket.outputs.order_by("id")
-    is_reviewer = ticket.reviewers.filter(pk=request.user.pk).exists()
 
-    # 子工程チケット（order順）
-    phase_tickets = (
-        ticket.children.filter(ticket_type="phase")
-        .select_related("template_phase")
-        .prefetch_related("template_phase__reject_to_phases")
-        .prefetch_related("assignees", "reviewers", "children")
-        .order_by("template_phase__order", "id")
+    outputs = project.project_merge_requests.order_by("id")
+    is_reviewer = project.reviewers.filter(pk=request.user.pk).exists()
+    phases = (
+        project.phases.select_related("template_phase")
+        .prefetch_related("template_phase__reject_to_phases", "members", "stage_artifacts")
+        .order_by("sequence_no", "id")
     )
-    active_phases = [
-        phase
-        for phase in phase_tickets
-        if phase.status in ("in_progress", "pending_approval", "rejected")
-    ]
+    active_phases = [p for p in phases if p.status in ("in_progress", "pending_approval", "rejected")]
     current_phase = active_phases[0] if len(active_phases) == 1 else None
     return_targets = (
         list(current_phase.template_phase.reject_to_phases.order_by("order"))
-        if current_phase and current_phase.template_phase
-        else []
+        if current_phase and current_phase.template_phase else []
     )
     can_return_current_phase = bool(
-        current_phase
-        and (
+        current_phase and (
             request.user.is_staff
             or current_phase.reviewers.filter(pk=request.user.pk).exists()
-            or ticket.reviewers.filter(pk=request.user.pk).exists()
+            or project.reviewers.filter(pk=request.user.pk).exists()
         )
     )
-    phase_artifact_forms = []
+
     phase_assignee_forms = []
-    for phase in phase_tickets:
-        phase_assignee_forms.append(
-            {
-                "phase": phase,
-                "form": (
-                    submitted_phase_assignee_form
-                    if submitted_phase_assignee_form
-                    and submitted_phase_ticket_id == phase.id
-                    else TicketAssigneesForm(instance=phase)
-                ),
-            }
-        )
+    phase_artifact_forms = []
+    required_outputs_by_phase = {}
+    stage_artifacts_by_phase = {}
+    for phase in phases:
+        phase_assignee_forms.append({
+            "phase": phase,
+            "form": (
+                submitted_phase_assignee_form
+                if submitted_phase_assignee_form and submitted_phase_id == phase.id
+                else ProjectAssigneesForm(instance=phase)
+            ),
+        })
         output_types = set(
-            phase.template_phase.output_definitions.values_list(
-                "output_type", flat=True
-            )
-            if phase.template_phase
-            else []
+            phase.template_phase.output_definitions.values_list("output_type", flat=True)
+            if phase.template_phase else []
         )
         output_choices = [
-            choice
-            for choice in StageArtifactForm().fields["output_type"].choices
+            choice for choice in StageArtifactForm().fields["output_type"].choices
             if choice[0] in output_types
         ]
-        phase_artifact_forms.append(
-            {
-                "phase": phase,
-                "form": (
-                    submitted_artifact_form
-                    if submitted_artifact_form
-                    and submitted_artifact_form.prefix == f"artifact_{phase.id}"
-                    else StageArtifactForm(
-                        prefix=f"artifact_{phase.id}",
-                        output_choices=output_choices or None,
-                    )
-                ),
-            }
-        )
-    required_outputs_by_phase = {
-        phase.id: list(
+        phase_artifact_forms.append({
+            "phase": phase,
+            "form": (
+                submitted_artifact_form
+                if submitted_artifact_form and submitted_artifact_form.prefix == f"artifact_{phase.id}"
+                else StageArtifactForm(prefix=f"artifact_{phase.id}", output_choices=output_choices or None)
+            ),
+        })
+        required_outputs_by_phase[phase.id] = list(
             phase.template_phase.output_definitions.filter(is_required=True)
-            if phase.template_phase
-            else []
+            if phase.template_phase else []
         )
-        for phase in phase_tickets
-    }
-    stage_artifacts_by_phase = {
-        phase.id: list(
-            phase.stage_artifacts.select_related("updated_by").all()
-        )
-        for phase in phase_tickets
-    }
-    # 工程チケット直下の作業チケット
-    sub_tasks = (
-        ticket.children.filter(ticket_type="task")
-        .prefetch_related("assignees", "reviewers")
-        .order_by("id")
-    )
+        stage_artifacts_by_phase[phase.id] = list(phase.stage_artifacts.select_related("updated_by").all())
+
     applications = (
-        ApprovalApplication.objects.filter(stage__parent=ticket)
+        ApprovalApplication.objects.filter(stage__project=project)
         .select_related("stage__template_phase", "submitted_by")
         .prefetch_related("approval_history__actor")
-        .order_by("stage__template_phase__order", "chain_cycle", "application_no")
+        .order_by("stage__sequence_no", "chain_cycle", "application_no")
     )
     chain_groups = {}
     for application in applications:
@@ -471,11 +371,7 @@ def ticket_detail_view(request, ticket_id: int):
         if key not in chain_groups:
             chain_groups[key] = SimpleNamespace(
                 cycle=application.chain_cycle,
-                status_display=(
-                    "クローズ"
-                    if application.chain_status == "closed"
-                    else "申請中"
-                ),
+                status_display="クローズ" if application.chain_status == "closed" else "申請中",
                 closed_at=application.chain_closed_at,
                 stage=application.stage,
                 applications=[],
@@ -483,128 +379,124 @@ def ticket_detail_view(request, ticket_id: int):
         chain_groups[key].applications.append(application)
     approval_chains = sorted(
         chain_groups.values(),
-        key=lambda chain: (
-            chain.stage.template_phase.order if chain.stage.template_phase else 0,
-            chain.cycle,
-        ),
+        key=lambda chain: (chain.stage.sequence_no if chain.stage else 0, chain.cycle),
         reverse=True,
     )
-    audit_events = UpdateHistory.objects.filter(
-        models.Q(project=ticket) | models.Q(ticket=ticket) | models.Q(stage__parent=ticket)
-    ).select_related(
-        "actor", "application"
-    ).order_by("-created_at", "-id")[:100]
-
-    return render(
-        request,
-        "tickets/detail.html",
-        {
-            "ticket": ticket,
-            "outputs": outputs,
-            "is_reviewer": is_reviewer,
-            "phase_tickets": phase_tickets,
-            "phase_assignee_forms": phase_assignee_forms,
-            "current_phase": current_phase,
-            "return_targets": return_targets,
-            "can_return_current_phase": can_return_current_phase,
-            "sub_tasks": sub_tasks,
-            "approval_chains": approval_chains,
-            "audit_events": audit_events,
-            "assignees_form": assignees_form,
-            "reviewers_form": reviewers_form,
-            "required_outputs_by_phase": required_outputs_by_phase,
-            "stage_artifacts_by_phase": stage_artifacts_by_phase,
-            "phase_artifact_forms": phase_artifact_forms,
-        },
+    update_histories = (
+        UpdateHistory.objects.filter(models.Q(project=project) | models.Q(stage__project=project))
+        .select_related("actor", "application")
+        .order_by("-created_at", "-id")[:100]
     )
+
+    return render(request, "tickets/detail.html", {
+        "project": project,
+        "outputs": outputs,
+        "is_reviewer": is_reviewer,
+        "phases": phases,
+        "phase_assignee_forms": phase_assignee_forms,
+        "current_phase": current_phase,
+        "return_targets": return_targets,
+        "can_return_current_phase": can_return_current_phase,
+        "approval_chains": approval_chains,
+        "update_histories": update_histories,
+        "assignees_form": assignees_form,
+        "reviewers_form": reviewers_form,
+        "required_outputs_by_phase": required_outputs_by_phase,
+        "stage_artifacts_by_phase": stage_artifacts_by_phase,
+        "phase_artifact_forms": phase_artifact_forms,
+    })
 
 
 @login_required
 @require_POST
 @transaction.atomic
-def phase_submit_approval_view(request, phase_ticket_id: int):
-    phase_ticket = get_object_or_404(
-        Ticket.objects.select_for_update(),
-        pk=phase_ticket_id,
-        ticket_type__in=("phase", "task"),
+def phase_submit_approval_view(request, phase_id: int):
+    phase = get_object_or_404(
+        ProjectPhase.objects.select_for_update(of=("self",)).select_related("project"),
+        pk=phase_id,
         status__in=("in_progress", "rejected"),
     )
-    if not (
-        request.user.is_staff
-        or phase_ticket.assignees.filter(pk=request.user.pk).exists()
-        or phase_ticket.root_ticket.assignees.filter(pk=request.user.pk).exists()
-    ):
+    project = phase.project
+    if not (request.user.is_staff or phase.assignees.filter(pk=request.user.pk).exists() or project.assignees.filter(pk=request.user.pk).exists()):
         return HttpResponseForbidden("この工程の担当者ではありません。")
 
     required_outputs = (
-        phase_ticket.template_phase.output_definitions.filter(is_required=True)
-        if phase_ticket.template_phase
-        else []
+        phase.template_phase.output_definitions.filter(is_required=True)
+        if phase.template_phase else []
     )
     missing_output_types = []
     for definition in required_outputs:
-        artifact = phase_ticket.stage_artifacts.filter(
-            output_type=definition.output_type
-        ).first()
+        artifact = phase.stage_artifacts.filter(output_type=definition.output_type).first()
         if not artifact or not artifact.is_complete(definition.validation_rule):
             missing_output_types.append(definition.display_name)
     if missing_output_types:
-        return HttpResponseForbidden(
-            "必須Outputに必要な情報が不足しています: "
-            + ", ".join(missing_output_types)
-        )
+        return HttpResponseForbidden("必須Outputに必要な情報が不足しています: " + ", ".join(missing_output_types))
 
-    chain_cycle = _get_open_chain_cycle(phase_ticket)
-    application_no = ApprovalApplication.objects.filter(
-        stage=phase_ticket,
-        chain_cycle=chain_cycle,
-    ).count() + 1
+    chain_cycle = _get_open_chain_cycle(phase)
+    application_no = ApprovalApplication.objects.filter(stage=phase, chain_cycle=chain_cycle).count() + 1
     application = ApprovalApplication.objects.create(
-        stage=phase_ticket,
+        stage=phase,
         submitted_by=request.user,
         status="submitted",
         comment=(request.POST.get("comment") or "").strip(),
         application_no=application_no,
         chain_cycle=chain_cycle,
-        target_commit_sha=root.base_commit_sha if (root := phase_ticket.root_ticket).base_commit_sha else "",
-        snapshots=_snapshot_application(phase_ticket),
+        target_commit_sha=project.base_commit_sha,
+        snapshots=_snapshot_application(phase),
     )
+    chain, _ = ApprovalChain.objects.get_or_create(
+        phase=phase,
+        cycle=chain_cycle,
+        defaults={"status": "open", "closed_reason": ""},
+    )
+    application.chain = chain
+    application.save(update_fields=["chain"])
+    ApplicationSnapshotItem.objects.filter(application=application).delete()
+    for snapshot in application.snapshots:
+        ApplicationSnapshotItem.objects.create(
+            application=application,
+            output_type=snapshot.get("output_type", ""),
+            kind=snapshot.get("kind") or "evidence",
+            reference=snapshot.get("reference", ""),
+            version_id=snapshot.get("version_id", ""),
+            content_hash=snapshot.get("content_hash", ""),
+            commit_sha=snapshot.get("commit_sha", ""),
+            artifact_uri=snapshot.get("artifact_uri", ""),
+            artifact_hash=snapshot.get("artifact_hash", ""),
+            pipeline_id=snapshot.get("pipeline_id"),
+            mr_iid=snapshot.get("mr_iid"),
+            mr_url=snapshot.get("mr_url", ""),
+            parsed_metadata=snapshot.get("parsed_metadata") or {},
+        )
     UpdateHistory.objects.create(
-        ticket=phase_ticket,
         application=application,
         actor=request.user,
-        project=phase_ticket.root_ticket,
-        stage=phase_ticket,
+        project=project,
+        stage=phase,
         action="submitted",
         comment=application.comment,
-        detail={"stage_id": phase_ticket.id, "cycle": chain_cycle},
+        detail={"stage_id": phase.id, "cycle": chain_cycle},
     )
-    phase_ticket.status = "pending_approval"
-    phase_ticket.save(update_fields=["status"])
-    return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
+    phase.status = "pending_approval"
+    phase.save(update_fields=["status"])
+    return redirect("tickets:detail", project_id=project.id)
 
 
 @login_required
 @require_POST
 @transaction.atomic
-def phase_approve_view(request, phase_ticket_id: int):
-    phase_ticket = get_object_or_404(
-        Ticket.objects.select_for_update(of=("self",)).select_related("parent", "template_phase"),
-        pk=phase_ticket_id,
-        ticket_type__in=("phase", "task"),
+def phase_approve_view(request, phase_id: int):
+    phase = get_object_or_404(
+        ProjectPhase.objects.select_for_update(of=("self",)).select_related("project"),
+        pk=phase_id,
         status="pending_approval",
     )
-    is_phase_reviewer = phase_ticket.reviewers.filter(pk=request.user.pk).exists()
-    is_root_reviewer = phase_ticket.root_ticket.reviewers.filter(pk=request.user.pk).exists()
-    if not (is_phase_reviewer or is_root_reviewer):
+    project = phase.project
+    if not (phase.reviewers.filter(pk=request.user.pk).exists() or project.reviewers.filter(pk=request.user.pk).exists() or request.user.is_staff):
         return HttpResponseForbidden("この工程の確認者ではありません。")
 
     application = (
-        ApprovalApplication.objects.filter(
-            stage=phase_ticket,
-            chain_status="open",
-            status="submitted",
-        )
+        ApprovalApplication.objects.filter(stage=phase, chain_status="open", status="submitted")
         .order_by("-chain_cycle", "-application_no")
         .first()
     )
@@ -615,128 +507,72 @@ def phase_approve_view(request, phase_ticket_id: int):
         application.chain_status = "closed"
         application.chain_closed_at = closed_at
         application.chain_closed_reason = "completed"
-        application.save(
-            update_fields=[
-                "status",
-                "chain_status",
-                "chain_closed_at",
-                "chain_closed_reason",
-            ]
+        application.save(update_fields=["status", "chain_status", "chain_closed_at", "chain_closed_reason"])
+        ApprovalApplication.objects.filter(stage=phase, chain_cycle=application.chain_cycle).update(
+            chain_status="closed", chain_closed_at=closed_at, chain_closed_reason="completed"
         )
-        ApprovalApplication.objects.filter(
-            stage=phase_ticket,
-            chain_cycle=application.chain_cycle,
-        ).update(
-            chain_status="closed",
-            chain_closed_at=closed_at,
-            chain_closed_reason="completed",
-        )
-        ApprovalHistory.objects.create(
-            application=application,
-            decision="approved",
-            actor=request.user,
-            comment=review_comment,
-        )
-        UpdateHistory.objects.create(
-            ticket=phase_ticket,
-            application=application,
-            actor=request.user,
-            action="approved",
-            comment=review_comment,
-            detail={"cycle": application.chain_cycle},
-        )
-        UpdateHistory.objects.create(
-            ticket=phase_ticket,
-            application=application,
-            actor=request.user,
-            action="chain_closed",
-            detail={
-                "cycle": application.chain_cycle,
-                "result": "approved",
-            },
-        )
+        if application.chain:
+            application.chain.status = "closed"
+            application.chain.closed_at = closed_at
+            application.chain.closed_reason = "completed"
+            application.chain.save(update_fields=["status", "closed_at", "closed_reason"])
+        ApprovalHistory.objects.create(application=application, decision="approved", actor=request.user, comment=review_comment)
+        UpdateHistory.objects.create(application=application, actor=request.user, project=project, stage=phase, action="approved", comment=review_comment, detail={"cycle": application.chain_cycle})
+        UpdateHistory.objects.create(application=application, actor=request.user, project=project, stage=phase, action="chain_closed", detail={"cycle": application.chain_cycle, "result": "approved"})
 
-    phase_ticket.status = "completed"
-    phase_ticket.save(update_fields=["status"])
-    UpdateHistory.objects.create(
-        ticket=phase_ticket,
-        actor=request.user,
-        action="phase_completed",
-        detail={"application_id": application.id if application else None},
+    phase.status = "completed"
+    phase.completed_at = timezone.now()
+    phase.save(update_fields=["status", "completed_at"])
+    UpdateHistory.objects.create(actor=request.user, project=project, stage=phase, action="phase_completed", detail={"application_id": application.id if application else None})
+
+    siblings = list(
+        ProjectPhase.objects.select_for_update(of=("self",))
+        .filter(project=project)
+        .order_by("sequence_no", "id")
     )
+    next_started = False
+    for sibling in siblings:
+        if sibling.status == "not_started":
+            sibling.status = "in_progress"
+            sibling.started_at = timezone.now()
+            sibling.save(update_fields=["status", "started_at"])
+            UpdateHistory.objects.create(actor=request.user, project=project, stage=sibling, action="phase_started", detail={"previous_phase_id": phase.id})
+            next_started = True
+            break
+    if not next_started and all(sibling.status == "completed" for sibling in siblings):
+        project.status = "completed"
+        project.save(update_fields=["status"])
 
-    # 工程チケットの場合、次の順序の工程を「対応中」に進める（全完了なら親も完了）
-    if phase_ticket.ticket_type == "phase" and phase_ticket.parent:
-        siblings = list(
-            Ticket.objects.select_for_update(of=("self",))
-            .filter(parent=phase_ticket.parent, ticket_type="phase")
-            .select_related("template_phase")
-            .order_by("template_phase__order", "id")
-        )
-        next_started = False
-        for sib in siblings:
-            if sib.status == "not_started":
-                sib.status = "in_progress"
-                sib.save(update_fields=["status"])
-                UpdateHistory.objects.create(
-                    ticket=sib,
-                    actor=request.user,
-                    action="phase_started",
-                    detail={"previous_phase_id": phase_ticket.id},
-                )
-                next_started = True
-                break
-
-        if not next_started and all(s.status == "completed" for s in siblings):
-            parent = phase_ticket.parent
-            parent.status = "completed"
-            parent.save(update_fields=["status"])
-
-    phase_type = (
-        phase_ticket.template_phase.phase_type
-        if phase_ticket.template_phase
-        else None
-    )
-    root = phase_ticket.root_ticket
+    phase_type = phase.template_phase.phase_type if phase.template_phase else None
     if phase_type == "coding":
-        fork_output = root.outputs.filter(stage="fork_main").order_by("-id").first()
-        if fork_output:
-            fork_output.status = "building"
-            fork_output.approved_by = request.user
-            fork_output.approved_at = timezone.now()
-            fork_output.save(
-                update_fields=["status", "approved_by", "approved_at"]
-            )
-            enqueue_merge_and_build_fork_main(fork_output)
+        mr = project.project_merge_requests.filter(purpose="develop_to_main").order_by("-id").first()
+        if mr:
+            mr.status = "approved"
+            mr.approved_by = request.user
+            mr.approved_at = timezone.now()
+            mr.save(update_fields=["status", "approved_by", "approved_at"])
+            enqueue_merge_and_build_fork_main(mr)
     elif phase_type == "acceptance_test":
-        enqueue_create_upstream_mr(root)
+        enqueue_create_upstream_mr(project)
 
-    return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
+    return redirect("tickets:detail", project_id=project.id)
 
 
 @login_required
 @require_POST
 @transaction.atomic
-def phase_reject_view(request, phase_ticket_id: int):
-    phase_ticket = get_object_or_404(
-        Ticket.objects.select_for_update(of=("self",)).select_related(
-            "parent", "template_phase"
-        ),
-        pk=phase_ticket_id,
-        ticket_type="phase",
+def phase_reject_view(request, phase_id: int):
+    phase = get_object_or_404(
+        ProjectPhase.objects.select_for_update(of=("self",)).select_related("project"),
+        pk=phase_id,
         status="pending_approval",
     )
-    is_phase_reviewer = phase_ticket.reviewers.filter(pk=request.user.pk).exists()
-    is_root_reviewer = phase_ticket.root_ticket.reviewers.filter(pk=request.user.pk).exists()
-    if not (request.user.is_staff or is_phase_reviewer or is_root_reviewer):
+    project = phase.project
+    if not (request.user.is_staff or phase.reviewers.filter(pk=request.user.pk).exists() or project.reviewers.filter(pk=request.user.pk).exists()):
         return HttpResponseForbidden("この工程の確認者ではありません。")
 
     application = (
-        ApprovalApplication.objects.filter(
-            stage=phase_ticket,
-            chain_status="open",
-            status="submitted",
-        )
+        ApprovalApplication.objects.filter(stage=phase, chain_status="open", status="submitted")
         .order_by("-chain_cycle", "-application_no")
         .first()
     )
@@ -744,60 +580,28 @@ def phase_reject_view(request, phase_ticket_id: int):
     if application:
         application.status = "rejected"
         application.save(update_fields=["status"])
-        ApprovalHistory.objects.create(
-            application=application,
-            decision="rejected",
-            actor=request.user,
-            comment=review_comment,
-        )
-        UpdateHistory.objects.create(
-            ticket=phase_ticket,
-            application=application,
-            actor=request.user,
-            action="rejected",
-            comment=review_comment,
-            detail={"cycle": application.chain_cycle},
-        )
+        ApprovalHistory.objects.create(application=application, decision="rejected", actor=request.user, comment=review_comment)
+        UpdateHistory.objects.create(application=application, actor=request.user, project=project, stage=phase, action="rejected", comment=review_comment, detail={"cycle": application.chain_cycle})
 
-    phase_ticket.status = "rejected"
-    phase_ticket.save(update_fields=["status"])
-
-    return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
+    phase.status = "rejected"
+    phase.save(update_fields=["status"])
+    return redirect("tickets:detail", project_id=project.id)
 
 
-def _return_to_template_phase(
-    *,
-    phase_ticket: Ticket,
-    actor,
-    comment: str,
-    target_phase: ProcessTemplatePhase,
-    rejected_application: ApprovalApplication | None = None,
-) -> None:
-    current_phase = phase_ticket.template_phase
-    if (
-        not phase_ticket.parent
-        or not current_phase
-        or target_phase.template_id != current_phase.template_id
-        or target_phase.order >= current_phase.order
-    ):
+def _return_to_template_phase(*, phase: ProjectPhase, actor, comment: str, target_phase: ProcessTemplatePhase, rejected_application: ApprovalApplication | None = None) -> None:
+    project = phase.project
+    current_phase = phase.template_phase
+    if not current_phase or target_phase.template_id != current_phase.template_id or target_phase.order >= current_phase.order:
         raise ValueError("差し戻し先工程は現在の工程より前に設定してください。")
 
     siblings = list(
-        Ticket.objects.select_for_update(of=("self",))
-        .filter(parent=phase_ticket.parent, ticket_type="phase")
-        .select_related("template_phase")
-        .order_by("template_phase__order", "id")
+        ProjectPhase.objects.select_for_update(of=("self",))
+        .filter(project=project)
+        .order_by("sequence_no", "id")
     )
-    target_ticket = next(
-        (
-            sibling
-            for sibling in siblings
-            if sibling.template_phase_id == target_phase.id
-        ),
-        None,
-    )
-    if target_ticket is None:
-        raise ValueError("差し戻し先の工程チケットが見つかりません。")
+    target = next((sibling for sibling in siblings if sibling.template_phase_id == target_phase.id), None)
+    if target is None:
+        raise ValueError("差し戻し先の工程が見つかりません。")
 
     for sibling in siblings:
         if not sibling.template_phase:
@@ -805,120 +609,47 @@ def _return_to_template_phase(
         order = sibling.template_phase.order
         if not target_phase.order <= order <= current_phase.order:
             continue
-
         open_application = (
-            ApprovalApplication.objects.filter(
-                stage=sibling,
-                chain_status="open",
-            )
+            ApprovalApplication.objects.filter(stage=sibling, chain_status="open")
             .order_by("-chain_cycle", "-application_no")
             .first()
         )
         if open_application:
-            open_applications = ApprovalApplication.objects.filter(
-                stage=sibling,
-                chain_cycle=open_application.chain_cycle,
-                chain_status="open",
-            )
+            open_applications = ApprovalApplication.objects.filter(stage=sibling, chain_cycle=open_application.chain_cycle, chain_status="open")
             for application in open_applications.filter(status="submitted"):
                 application.status = "rejected"
                 application.save(update_fields=["status"])
-                ApprovalHistory.objects.create(
-                    application=application,
-                    decision="rejected",
-                    actor=actor,
-                    comment=comment,
-                )
-                UpdateHistory.objects.create(
-                    ticket=sibling,
-                    application=application,
-                    actor=actor,
-                    action="rejected",
-                    comment=comment,
-                    detail={"reason": "stage_rollback"},
-                )
-            open_applications.update(
-                chain_status="closed",
-                chain_closed_at=timezone.now(),
-                chain_closed_reason="stage_rollback",
-            )
-
-        sibling.status = (
-            "in_progress" if sibling.pk == target_ticket.pk else "not_started"
-        )
+                ApprovalHistory.objects.create(application=application, decision="rejected", actor=actor, comment=comment)
+                UpdateHistory.objects.create(application=application, actor=actor, project=project, stage=sibling, action="rejected", comment=comment, detail={"reason": "stage_rollback"})
+            open_applications.update(chain_status="closed", chain_closed_at=timezone.now(), chain_closed_reason="stage_rollback")
+        sibling.status = "in_progress" if sibling.pk == target.pk else "not_started"
         sibling.save(update_fields=["status"])
 
-    phase_ticket.parent.status = "in_progress"
-    phase_ticket.parent.save(update_fields=["status"])
-    UpdateHistory.objects.create(
-        ticket=phase_ticket,
-        application=rejected_application,
-        actor=actor,
-        project=phase_ticket.parent,
-        stage=phase_ticket,
-        action="returned",
-        comment=comment,
-        detail={
-            "reject_to_phase_id": target_phase.id,
-            "target_ticket_id": target_ticket.id,
-        },
-    )
-    UpdateHistory.objects.create(
-        ticket=target_ticket,
-        actor=actor,
-        project=phase_ticket.parent,
-        stage=target_ticket,
-        action="phase_started",
-        comment=comment,
-        detail={"returned_from_phase_id": phase_ticket.id},
-    )
+    project.status = "in_progress"
+    project.save(update_fields=["status"])
+    UpdateHistory.objects.create(application=rejected_application, actor=actor, project=project, stage=phase, action="returned", comment=comment, detail={"reject_to_phase_id": target_phase.id, "target_phase_id": target.id})
+    UpdateHistory.objects.create(actor=actor, project=project, stage=target, action="phase_started", comment=comment, detail={"returned_from_phase_id": phase.id})
 
 
 @login_required
 @require_POST
 @transaction.atomic
-def phase_return_view(request, ticket_id: int):
-    project = get_object_or_404(
-        Ticket.objects.select_for_update(of=("self",)),
-        pk=ticket_id,
-        ticket_type="project",
-    )
-    phase_tickets = list(
-        Ticket.objects.select_for_update(of=("self",))
-        .filter(parent=project, ticket_type="phase")
-        .select_related("template_phase")
-        .order_by("template_phase__order", "id")
-    )
-    active_phases = [
-        phase
-        for phase in phase_tickets
-        if phase.status in ("in_progress", "pending_approval", "rejected")
-    ]
+def phase_return_view(request, project_id: int):
+    project = get_object_or_404(Project.objects.select_for_update(of=("self",)), pk=project_id)
+    phases = list(ProjectPhase.objects.select_for_update(of=("self",)).filter(project=project).order_by("sequence_no", "id"))
+    active_phases = [phase for phase in phases if phase.status in ("in_progress", "pending_approval", "rejected")]
     if len(active_phases) != 1:
         return HttpResponseBadRequest("現在の工程を特定できません。")
-    phase_ticket = active_phases[0]
-    is_phase_reviewer = phase_ticket.reviewers.filter(pk=request.user.pk).exists()
-    is_root_reviewer = project.reviewers.filter(pk=request.user.pk).exists()
-    if not (request.user.is_staff or is_phase_reviewer or is_root_reviewer):
+    phase = active_phases[0]
+    if not (request.user.is_staff or phase.reviewers.filter(pk=request.user.pk).exists() or project.reviewers.filter(pk=request.user.pk).exists()):
         return HttpResponseForbidden("この工程の確認者ではありません。")
-
-    if not phase_ticket.template_phase:
+    if not phase.template_phase:
         return HttpResponseBadRequest("現在工程のテンプレート設定がありません。")
-    target_phase_id = request.POST.get("target_phase_id")
-    target_phase = phase_ticket.template_phase.reject_to_phases.filter(
-        pk=target_phase_id
-    ).first()
+    target_phase = phase.template_phase.reject_to_phases.filter(pk=request.POST.get("target_phase_id")).first()
     if not target_phase:
         return HttpResponseBadRequest("テンプレートで許可された戻り先候補を選択してください。")
-
-    comment = (request.POST.get("comment") or "").strip()
-    _return_to_template_phase(
-        phase_ticket=phase_ticket,
-        actor=request.user,
-        comment=comment,
-        target_phase=target_phase,
-    )
-    return redirect("tickets:detail", ticket_id=phase_ticket.root_ticket.id)
+    _return_to_template_phase(phase=phase, actor=request.user, comment=(request.POST.get("comment") or "").strip(), target_phase=target_phase)
+    return redirect("tickets:detail", project_id=project.id)
 
 
 @csrf_exempt
@@ -932,57 +663,37 @@ def gitlab_webhook_view(request):
 
     payload = json.loads(request.body.decode("utf-8"))
     object_kind = payload.get("object_kind")
-    project = payload.get("project") or {}
-    path_with_ns = project.get("path_with_namespace", "")
-    project_slug = path_with_ns.rsplit("/", 1)[-1] if path_with_ns else project.get("name", "")
+    project_data = payload.get("project") or {}
+    path_with_ns = project_data.get("path_with_namespace", "")
+    project_slug = path_with_ns.rsplit("/", 1)[-1] if path_with_ns else project_data.get("name", "")
     attrs = payload.get("object_attributes") or {}
 
     if object_kind == "pipeline":
-        match = TICKET_PATH_RE.match(project_slug)
+        match = PROJECT_PATH_RE.match(project_slug)
         if not match:
             return JsonResponse({"ignored": True, "reason": "not ticket project"})
-
         if attrs.get("ref") != "main":
             return JsonResponse({"ignored": True, "reason": "not main pipeline"})
-
-        ticket = Ticket.objects.select_for_update().get(pk=int(match.group(1)))
-        output = (
-            TicketOutput.objects.select_for_update()
-            .filter(ticket=ticket, stage="fork_main")
-            .order_by("-id")
-            .first()
-        )
-        if not output:
+        project = Project.objects.select_for_update().get(pk=int(match.group(1)))
+        mr = MergeRequestTracking.objects.select_for_update().filter(project=project, purpose="develop_to_main").order_by("-id").first()
+        if not mr:
             return JsonResponse({"ignored": True, "reason": "no fork_main output"})
-
         pipeline_status = attrs.get("status")
         pipeline_id = attrs.get("id")
-        web_url = project.get("web_url", "").rstrip("/")
-        output.pipeline_id = pipeline_id
+        web_url = project_data.get("web_url", "").rstrip("/")
+        mr.pipeline_id = pipeline_id
         if web_url and pipeline_id:
-            output.pipeline_url = f"{web_url}/-/pipelines/{pipeline_id}"
-            output.artifact_url = f"{web_url}/-/pipelines/{pipeline_id}/builds"
-
+            mr.pipeline_url = f"{web_url}/-/pipelines/{pipeline_id}"
+            mr.artifact_uri = f"{web_url}/-/pipelines/{pipeline_id}/builds"
         if pipeline_status == "success":
-            output.status = "build_passed"
-            output.head_commit_sha = attrs.get("sha", "")
-            output.save(
-                update_fields=[
-                    "pipeline_id",
-                    "pipeline_url",
-                    "artifact_url",
-                    "head_commit_sha",
-                    "status",
-                ]
-            )
-            ticket.status = "completed"
-            ticket.save(update_fields=["status"])
+            mr.status = "merged"
+            mr.head_commit_sha = attrs.get("sha", "")
+            mr.save(update_fields=["pipeline_id", "pipeline_url", "artifact_uri", "head_commit_sha", "status"])
+            project.status = "completed"
+            project.save(update_fields=["status"])
         elif pipeline_status == "failed":
-            output.status = "build_failed"
-            output.save(
-                update_fields=["pipeline_id", "pipeline_url", "artifact_url", "status"]
-            )
-
+            mr.status = "failed"
+            mr.save(update_fields=["pipeline_id", "pipeline_url", "artifact_uri", "status"])
         return JsonResponse({"ok": True})
 
     if object_kind != "merge_request":
@@ -992,50 +703,32 @@ def gitlab_webhook_view(request):
     source_branch = attrs.get("source_branch", "")
     target_branch = attrs.get("target_branch", "")
 
-    if (
-        source_branch == "develop"
-        and target_branch == "main"
-        and attrs.get("source_project_id") == attrs.get("target_project_id")
-        and action in ("open", "reopen")
-    ):
-        match = TICKET_PATH_RE.match(project_slug)
+    if source_branch == "develop" and target_branch == "main" and attrs.get("source_project_id") == attrs.get("target_project_id") and action in ("open", "reopen"):
+        match = PROJECT_PATH_RE.match(project_slug)
         if not match:
             return JsonResponse({"ignored": True})
-        ticket = Ticket.objects.select_for_update().get(pk=int(match.group(1)))
-        TicketOutput.objects.update_or_create(
-            ticket=ticket,
-            stage="fork_main",
+        project = Project.objects.select_for_update().get(pk=int(match.group(1)))
+        MergeRequestTracking.objects.update_or_create(
+            project=project,
+            purpose="develop_to_main",
             mr_iid=attrs["iid"],
-            defaults={
-                "target_project_id": attrs["target_project_id"],
-                "mr_url": attrs.get("url", ""),
-                "status": "pending_approval",
-            },
+            defaults={"target_project_id": attrs["target_project_id"], "mr_url": attrs.get("url", ""), "status": "opened", "source_project_id": attrs.get("source_project_id")},
         )
         return JsonResponse({"ok": True})
 
-    if (
-        source_branch == "main"
-        and target_branch == "develop"
-        and attrs.get("source_project_id") != attrs.get("target_project_id")
-        and action in ("open", "reopen", "merge")
-    ):
+    if source_branch == "main" and target_branch == "develop" and attrs.get("source_project_id") != attrs.get("target_project_id") and action in ("open", "reopen", "merge"):
         source = attrs.get("source") or {}
         src_path = source.get("path_with_namespace", "")
         src_slug = src_path.rsplit("/", 1)[-1] if src_path else source.get("name", "")
-        match = TICKET_PATH_RE.match(src_slug)
+        match = PROJECT_PATH_RE.match(src_slug)
         if not match:
             return JsonResponse({"ignored": True})
-        ticket = Ticket.objects.select_for_update().get(pk=int(match.group(1)))
-        TicketOutput.objects.update_or_create(
-            ticket=ticket,
-            stage="upstream_develop",
+        project = Project.objects.select_for_update().get(pk=int(match.group(1)))
+        MergeRequestTracking.objects.update_or_create(
+            project=project,
+            purpose="upstream_develop",
             mr_iid=attrs["iid"],
-            defaults={
-                "target_project_id": attrs["target_project_id"],
-                "mr_url": attrs.get("url", ""),
-                "status": "merged" if action == "merge" else "pending_approval",
-            },
+            defaults={"target_project_id": attrs["target_project_id"], "mr_url": attrs.get("url", ""), "status": "merged" if action == "merge" else "opened", "source_project_id": attrs.get("source_project_id")},
         )
         return JsonResponse({"ok": True})
 
@@ -1046,42 +739,38 @@ def gitlab_webhook_view(request):
 @require_POST
 @transaction.atomic
 def approve_fork_main_view(request, output_id: int):
-    output = get_object_or_404(
-        TicketOutput.objects.select_for_update().select_related("ticket"),
+    mr = get_object_or_404(
+        MergeRequestTracking.objects.select_for_update().select_related("project"),
         pk=output_id,
-        stage="fork_main",
+        purpose="develop_to_main",
     )
-    if not output.ticket.reviewers.filter(pk=request.user.pk).exists():
-        return HttpResponseForbidden("このチケットの確認者ではありません。")
-
-    output.approved_by = request.user
-    output.approved_at = timezone.now()
-    output.status = "building"
-    output.save(update_fields=["approved_by", "approved_at", "status"])
-    enqueue_merge_and_build_fork_main(output)
-    return redirect("tickets:detail", ticket_id=output.ticket_id)
+    if not mr.project.reviewers.filter(pk=request.user.pk).exists():
+        return HttpResponseForbidden("この案件の確認者ではありません。")
+    mr.approved_by = request.user
+    mr.approved_at = timezone.now()
+    mr.status = "approved"
+    mr.save(update_fields=["approved_by", "approved_at", "status"])
+    enqueue_merge_and_build_fork_main(mr)
+    return redirect("tickets:detail", project_id=mr.project_id)
 
 
 @csrf_exempt
 @require_POST
 @transaction.atomic
-def internal_fork_completed_view(request, ticket_id: int):
+def internal_fork_completed_view(request, project_id: int):
     expected = os.environ.get("GITLAB_WEBHOOK_SECRET", "")
     received = request.headers.get("X-Internal-Token", "")
     if not expected or not hmac.compare_digest(expected, received):
         return HttpResponseForbidden("Invalid internal token")
-
+    project = get_object_or_404(Project.objects.select_for_update(), pk=project_id)
     payload = json.loads(request.body.decode("utf-8"))
-    ticket = get_object_or_404(Ticket.objects.select_for_update(), pk=ticket_id)
-    ticket.forked_project_id = payload.get("forked_project_id")
-    ticket.forked_url = payload.get("forked_url", "")
-    ticket.base_commit_sha = payload.get("base_commit_sha", "")
-    ticket.save(update_fields=["forked_project_id", "forked_url", "base_commit_sha"])
+    project.forked_project_id = payload.get("forked_project_id")
+    project.forked_url = payload.get("forked_url", "")
+    project.base_commit_sha = payload.get("base_commit_sha", "")
+    project.save(update_fields=["forked_project_id", "forked_url", "base_commit_sha"])
     return JsonResponse({"ok": True})
 
 
-@login_required
-@staff_required
 def ticket_manage_view(request):
     repos = UpstreamRepository.objects.filter(is_active=True).order_by("name")
     templates = (
@@ -1099,7 +788,7 @@ def ticket_manage_view(request):
 @login_required
 @staff_required
 @transaction.atomic
-def upstream_repo_create_view(request):
+def upstream_repository_create_view(request):
     if request.method == "POST":
         form = UpstreamRepositoryForm(request.POST)
         if form.is_valid():
@@ -1117,7 +806,7 @@ def upstream_repo_create_view(request):
 @login_required
 @staff_required
 @transaction.atomic
-def upstream_repo_edit_view(request, repo_id: int):
+def upstream_repository_edit_view(request, repo_id: int):
     repo = get_object_or_404(UpstreamRepository, pk=repo_id)
     if request.method == "POST":
         form = UpstreamRepositoryForm(request.POST, instance=repo)
