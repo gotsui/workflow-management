@@ -311,6 +311,8 @@ def ticket_detail_view(request, ticket_id: int):
             return redirect("tickets:detail", ticket_id=ticket.id)
     assignees_form = TicketAssigneesForm(instance=ticket)
     reviewers_form = TicketReviewersForm(instance=ticket)
+    submitted_phase_assignee_form = None
+    submitted_phase_ticket_id = None
     if request.method == "POST" and request.user.is_staff:
         action = request.POST.get("action")
         if action == "update_assignees":
@@ -326,6 +328,47 @@ def ticket_detail_view(request, ticket_id: int):
             if reviewers_form.is_valid():
                 reviewers_form.save()
                 return redirect("tickets:detail", ticket_id=ticket.id)
+        elif action == "update_phase_assignees":
+            phase_ticket = get_object_or_404(
+                Ticket,
+                pk=request.POST.get("phase_ticket_id"),
+                parent=ticket,
+                ticket_type="phase",
+            )
+            phase_assignees_form = TicketAssigneesForm(
+                request.POST,
+                instance=phase_ticket,
+            )
+            if phase_assignees_form.is_valid():
+                previous_assignee_ids = set(
+                    phase_ticket.assignees.values_list("id", flat=True)
+                )
+                with transaction.atomic():
+                    phase_ticket = phase_assignees_form.save()
+                    added_assignees = list(
+                        phase_ticket.assignees.exclude(
+                            id__in=previous_assignee_ids
+                        )
+                    )
+                    if added_assignees:
+                        existing_project_assignee_ids = set(
+                            ticket.assignees.values_list("id", flat=True)
+                        )
+                        ticket.assignees.add(*added_assignees)
+                        new_project_assignees = [
+                            user
+                            for user in added_assignees
+                            if user.id not in existing_project_assignee_ids
+                        ]
+                        enqueue_dev_clones(
+                            ticket,
+                            sorted(user.username for user in new_project_assignees),
+                        )
+                return redirect("tickets:detail", ticket_id=ticket.id)
+            submitted_phase_assignee_form = phase_assignees_form
+            submitted_phase_ticket_id = phase_ticket.id
+    elif request.method == "POST" and request.POST.get("action") == "update_phase_assignees":
+        return HttpResponseForbidden("工程担当者の変更は管理者のみ実行できます。")
     outputs = ticket.outputs.order_by("id")
     is_reviewer = ticket.reviewers.filter(pk=request.user.pk).exists()
 
@@ -357,7 +400,19 @@ def ticket_detail_view(request, ticket_id: int):
         )
     )
     phase_artifact_forms = []
+    phase_assignee_forms = []
     for phase in phase_tickets:
+        phase_assignee_forms.append(
+            {
+                "phase": phase,
+                "form": (
+                    submitted_phase_assignee_form
+                    if submitted_phase_assignee_form
+                    and submitted_phase_ticket_id == phase.id
+                    else TicketAssigneesForm(instance=phase)
+                ),
+            }
+        )
         output_types = set(
             phase.template_phase.output_definitions.values_list(
                 "output_type", flat=True
@@ -448,6 +503,7 @@ def ticket_detail_view(request, ticket_id: int):
             "outputs": outputs,
             "is_reviewer": is_reviewer,
             "phase_tickets": phase_tickets,
+            "phase_assignee_forms": phase_assignee_forms,
             "current_phase": current_phase,
             "return_targets": return_targets,
             "can_return_current_phase": can_return_current_phase,

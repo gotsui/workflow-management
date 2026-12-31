@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shlex
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -21,6 +23,70 @@ app.conf.beat_schedule = {
 }
 
 WEBHOOK_URL = "http://web:8000/tickets/webhooks/gitlab/"
+DEV_SERVER_SSH_KEY = "/run/secrets/ansible_key"
+
+
+def _run_dev_server_script(
+    script: str,
+    *arguments: str,
+    stdin: str | None = None,
+    timeout: int = 900,
+) -> str:
+    host = os.environ.get("DEV_SERVER_SSH_HOST", "dev-server")
+    port = int(os.environ.get("DEV_SERVER_SSH_PORT", "22"))
+    user = os.environ.get("DEV_SERVER_SSH_USER", "root")
+    key_path = os.environ.get("DEV_SERVER_SSH_KEY", DEV_SERVER_SSH_KEY)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", host):
+        raise ValueError(f"Invalid dev-server SSH host: {host}")
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Invalid dev-server SSH port: {port}")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+        raise ValueError(f"Invalid dev-server SSH user: {user}")
+
+    remote_command = " ".join(
+        shlex.quote(part) for part in (script, *arguments)
+    )
+    command = [
+        "ssh",
+        "-i",
+        key_path,
+        "-p",
+        str(port),
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        f"{user}@{host}",
+        remote_command,
+    ]
+    result = subprocess.run(
+        command,
+        input=stdin,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip()
+        secrets = [os.environ.get("GITLAB_TOKEN", "")]
+        if stdin:
+            secrets.append(stdin.strip())
+            secrets.append(urllib.parse.urlsplit(stdin.strip()).password or "")
+        for secret in secrets:
+            if secret:
+                detail = detail.replace(secret, "<redacted>")
+                detail = detail.replace(
+                    urllib.parse.quote(secret, safe=""), "<redacted>"
+                )
+        raise RuntimeError(
+            f"Dev-server command {script} failed ({result.returncode}): {detail}"
+        )
+    return result.stdout.strip()
 
 
 def _gitlab_request(method: str, path: str, body: dict | None = None):
@@ -220,23 +286,34 @@ def clone_fork_to_dev(
 ):
     if not re.match(r"^[a-z_][a-z0-9_-]{0,31}$", assignee):
         raise ValueError(f"Invalid assignee: {assignee}")
+    if ticket_id <= 0:
+        raise ValueError(f"Invalid ticket_id: {ticket_id}")
+
+    namespace = target_namespace.strip("/")
+    namespace_parts = namespace.split("/")
+    if not namespace_parts or any(
+        not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in namespace_parts
+    ):
+        raise ValueError(f"Invalid target namespace: {target_namespace}")
 
     base_url = os.environ["GITLAB_INTERNAL_URL"].rstrip("/")
     token = os.environ["GITLAB_TOKEN"]
-    repo_path = f"{target_namespace.strip('/')}/ticket-{ticket_id}.git"
-    authed_url = base_url.replace("://", f"://oauth2:{token}@", 1) + f"/{repo_path}"
-
-    res = ansible_runner.run(
-        private_data_dir="/app/project",
-        playbook="clone_repo.yaml",
-        extravars={
-            "ticket_id": ticket_id,
-            "assignee": assignee,
-            "clone_url": authed_url,
-        },
+    repo_path = "/".join(
+        urllib.parse.quote(part, safe="") for part in namespace_parts
     )
-    if res.status != "successful":
-        raise RuntimeError(f"Ansible clone failed: {res.status}")
+    repo_path += f"/ticket-{ticket_id}.git"
+    encoded_token = urllib.parse.quote(token, safe="")
+    authed_url = (
+        base_url.replace("://", f"://oauth2:{encoded_token}@", 1)
+        + f"/{repo_path}"
+    )
+
+    _run_dev_server_script(
+        "/usr/local/bin/workflow-clone-repo",
+        str(ticket_id),
+        assignee,
+        stdin=f"{authed_url}\n",
+    )
     return {"status": "cloned", "ticket_id": ticket_id, "assignee": assignee}
 
 
@@ -263,11 +340,16 @@ def merge_and_build_fork_main(project_id: int, mr_iid: int):
 @app.task(name="daily_git_snapshot")
 def daily_git_snapshot(snapshot_date: str | None = None):
     target_date = snapshot_date or datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d")
-    res = ansible_runner.run(
-        private_data_dir="/app/project",
-        playbook="daily_snapshot.yaml",
-        extravars={"snapshot_date": target_date},
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", target_date):
+        raise ValueError(f"Invalid snapshot date: {target_date}")
+    try:
+        datetime.strptime(target_date, "%Y-%m-%d")
+    except ValueError as error:
+        raise ValueError(f"Invalid snapshot date: {target_date}") from error
+
+    _run_dev_server_script(
+        "/usr/local/bin/workflow-daily-snapshot",
+        target_date,
+        timeout=3600,
     )
-    if res.status != "successful":
-        raise RuntimeError(f"Ansible daily snapshot failed: {res.status}")
     return {"status": "ok", "snapshot_date": target_date}

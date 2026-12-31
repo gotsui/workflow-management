@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 3 ]]; then
+  echo "usage: workflow-daily-snapshot-repo REPO_DIR OWNER YYYY-MM-DD" >&2
+  exit 2
+fi
+repo_dir="$1"
+owner="$2"
+snapshot_date="$3"
+
+if [[ ! "$owner" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || [[ "$(id -un)" != "$owner" ]]; then
+  echo "repository owner does not match the current user" >&2
+  exit 2
+fi
+if [[ ! "$snapshot_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  echo "invalid snapshot date" >&2
+  exit 2
+fi
+if ! date -d "$snapshot_date" +%F >/dev/null 2>&1; then
+  echo "invalid snapshot date" >&2
+  exit 2
+fi
+
+branch="$(git -C "$repo_dir" branch --show-current)"
+if [[ "$branch" != "feature/$owner" ]]; then
+  printf 'SKIP_BRANCH:%s\n' "${branch:-detached}"
+  exit 0
+fi
+
+set +e
+git -C "$repo_dir" ls-remote --exit-code --heads origin "refs/heads/daily/$owner" >/dev/null 2>&1
+remote_status=$?
+set -e
+if [[ "$remote_status" -eq 0 ]]; then
+  git -C "$repo_dir" fetch origin \
+    "+refs/heads/daily/$owner:refs/remotes/origin/daily/$owner"
+elif [[ "$remote_status" -ne 2 ]]; then
+  echo "failed to check remote daily branch" >&2
+  exit "$remote_status"
+fi
+
+local_ref="refs/heads/daily/$owner"
+remote_ref="refs/remotes/origin/daily/$owner"
+if git -C "$repo_dir" show-ref --verify --quiet "$remote_ref"; then
+  remote_commit="$(git -C "$repo_dir" rev-parse "$remote_ref")"
+  if git -C "$repo_dir" show-ref --verify --quiet "$local_ref"; then
+    local_commit="$(git -C "$repo_dir" rev-parse "$local_ref")"
+    if git -C "$repo_dir" merge-base --is-ancestor "$local_commit" "$remote_commit"; then
+      daily_commit="$remote_commit"
+      git -C "$repo_dir" update-ref "$local_ref" "$daily_commit" "$local_commit"
+    elif git -C "$repo_dir" merge-base --is-ancestor "$remote_commit" "$local_commit"; then
+      daily_commit="$local_commit"
+    else
+      echo "local and remote daily branches have diverged" >&2
+      exit 1
+    fi
+  else
+    daily_commit="$remote_commit"
+    git -C "$repo_dir" update-ref "$local_ref" "$daily_commit"
+  fi
+elif git -C "$repo_dir" show-ref --verify --quiet "$local_ref"; then
+  daily_commit="$(git -C "$repo_dir" rev-parse "$local_ref")"
+else
+  daily_commit="$(git -C "$repo_dir" rev-parse origin/develop)"
+  git -C "$repo_dir" update-ref "$local_ref" "$daily_commit"
+fi
+
+index_file="$(mktemp)"
+trap 'rm -f "$index_file"' EXIT
+GIT_INDEX_FILE="$index_file" git -C "$repo_dir" read-tree "$daily_commit"
+GIT_INDEX_FILE="$index_file" git -C "$repo_dir" add -A
+daily_tree="$(GIT_INDEX_FILE="$index_file" git -C "$repo_dir" write-tree)"
+if [[ "$daily_tree" == "$(git -C "$repo_dir" rev-parse "$daily_commit^{tree}")" ]]; then
+  echo "NO_CHANGES"
+  exit 0
+fi
+
+commit="$(
+  git -C "$repo_dir" \
+    -c user.name="$owner" \
+    -c user.email="${owner}@local" \
+    commit-tree "$daily_tree" \
+    -p "$daily_commit" \
+    -m "daily snapshot: ${snapshot_date} (${owner})"
+)"
+git -C "$repo_dir" update-ref "$local_ref" "$commit" "$daily_commit"
+git -C "$repo_dir" push --quiet -u origin "refs/heads/daily/$owner:refs/heads/daily/$owner"
+printf 'PUSHED:%s\n' "$commit"

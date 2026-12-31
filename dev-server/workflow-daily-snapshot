@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+if [[ $# -ne 1 || ! "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  echo "usage: workflow-daily-snapshot YYYY-MM-DD" >&2
+  exit 2
+fi
+snapshot_date="$1"
+if ! date -d "$snapshot_date" +%F >/dev/null 2>&1; then
+  echo "invalid snapshot date" >&2
+  exit 2
+fi
+
+shopt -s nullglob
+found=0
+failed=0
+for repo_dir in /home/*/work/ticket-*; do
+  [[ -d "$repo_dir/.git" ]] || continue
+  [[ "$repo_dir" =~ ^/home/([a-z_][a-z0-9_-]{0,31})/work/ticket-[1-9][0-9]*$ ]] || continue
+  owner="${BASH_REMATCH[1]}"
+  found=1
+
+  if ! id "$owner" >/dev/null 2>&1; then
+    echo "ERROR:$repo_dir: unknown owner $owner" >&2
+    failed=1
+    continue
+  fi
+  if ! runuser -u "$owner" -- /usr/local/bin/workflow-daily-snapshot-repo \
+    "$repo_dir" "$owner" "$snapshot_date"; then
+    echo "ERROR:$repo_dir: snapshot failed" >&2
+    failed=1
+  fi
+done
+
+if [[ "$found" -eq 0 ]]; then
+  echo "NO_REPOSITORIES"
+fi
+exit "$failed"

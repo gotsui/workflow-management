@@ -77,6 +77,10 @@ services:
       GITLAB_INTERNAL_URL: ${GITLAB_INTERNAL_URL}
       GITLAB_TOKEN: ${GITLAB_TOKEN}
       GITLAB_WEBHOOK_SECRET: ${GITLAB_WEBHOOK_SECRET}
+      DEV_SERVER_SSH_HOST: dev-server
+      DEV_SERVER_SSH_PORT: "22"
+      DEV_SERVER_SSH_USER: root
+      DEV_SERVER_SSH_KEY: /run/secrets/ansible_key
     volumes:
       - ./worker:/app
       - ./keys/id_ed25519:/run/secrets/ansible_key:ro

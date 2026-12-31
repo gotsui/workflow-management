@@ -207,6 +207,56 @@ class ApprovalWorkflowTests(TestCase):
         self.second.refresh_from_db()
         self.assertEqual(self.second.status, "in_progress")
 
+    def test_staff_can_change_assignees_for_an_individual_phase(self):
+        replacement = get_user_model().objects.create_user(
+            username="replacement",
+            password="pass",
+        )
+        staff = get_user_model().objects.create_superuser(
+            username="phase_admin",
+            password="pass",
+            email="phase-admin@example.com",
+        )
+        self.client.login(username=staff.username, password="pass")
+
+        detail_response = self.client.get(
+            reverse("tickets:detail", args=[self.project.id])
+        )
+        self.assertContains(detail_response, "担当者を変更")
+        response = self.client.post(
+            reverse("tickets:detail", args=[self.project.id]),
+            {
+                "action": "update_phase_assignees",
+                "phase_ticket_id": str(self.first.id),
+                "assignees": [str(replacement.id)],
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("tickets:detail", args=[self.project.id]),
+        )
+        self.first.refresh_from_db()
+        self.project.refresh_from_db()
+        self.assertEqual(list(self.first.assignees.all()), [replacement])
+        self.assertIn(replacement, self.project.assignees.all())
+        self.assertIn(self.assignee, self.project.assignees.all())
+
+    def test_non_staff_cannot_change_phase_assignees(self):
+        self.client.login(username="assignee", password="pass")
+
+        response = self.client.post(
+            reverse("tickets:detail", args=[self.project.id]),
+            {
+                "action": "update_phase_assignees",
+                "phase_ticket_id": str(self.first.id),
+                "assignees": [],
+            },
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn(self.assignee, self.first.assignees.all())
+
     def test_template_reject_target_must_be_before_current_phase(self):
         data = QueryDict("", mutable=True)
         data.update({

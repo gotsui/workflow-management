@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 2 ]]; then
+  echo "usage: workflow-clone-repo TICKET_ID ASSIGNEE" >&2
+  exit 2
+fi
+
+ticket_id="$1"
+assignee="$2"
+if [[ ! "$ticket_id" =~ ^[1-9][0-9]*$ ]]; then
+  echo "invalid ticket id" >&2
+  exit 2
+fi
+if [[ ! "$assignee" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+  echo "invalid assignee" >&2
+  exit 2
+fi
+if ! id "$assignee" >/dev/null 2>&1; then
+  echo "unknown assignee: $assignee" >&2
+  exit 1
+fi
+
+if ! IFS= read -r clone_url; then
+  echo "clone URL was not provided on stdin" >&2
+  exit 2
+fi
+if [[ ! "$clone_url" =~ ^https?://[^[:space:]]+$ ]]; then
+  echo "invalid clone URL" >&2
+  exit 2
+fi
+
+home_root="/home/$assignee"
+work_dir="$home_root/work"
+repo_dir="$work_dir/ticket-$ticket_id"
+group="$(id -gn "$assignee")"
+install -d -o "$assignee" -g "$group" -m 0700 "$work_dir"
+
+as_assignee() {
+  runuser -u "$assignee" -- "$@"
+}
+
+if [[ ! -d "$repo_dir/.git" ]]; then
+  if [[ -e "$repo_dir" ]] && [[ -n "$(find "$repo_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
+    echo "destination exists and is not a Git repository: $repo_dir" >&2
+    exit 1
+  fi
+  install -d -o "$assignee" -g "$group" -m 0700 "$repo_dir"
+  as_assignee git clone --branch develop "$clone_url" "$repo_dir"
+fi
+
+as_assignee git -C "$repo_dir" fetch origin
+
+ensure_branch() {
+  local branch="$1"
+  local base="$2"
+  local local_ref="refs/heads/$branch"
+  local remote_ref="refs/remotes/origin/$branch"
+
+  if ! as_assignee git -C "$repo_dir" show-ref --verify --quiet "$local_ref"; then
+    if as_assignee git -C "$repo_dir" show-ref --verify --quiet "$remote_ref"; then
+      as_assignee git -C "$repo_dir" branch --track "$branch" "origin/$branch"
+    else
+      as_assignee git -C "$repo_dir" branch "$branch" "$base"
+    fi
+  fi
+
+  if as_assignee git -C "$repo_dir" show-ref --verify --quiet "$remote_ref"; then
+    if ! as_assignee git -C "$repo_dir" rev-parse --abbrev-ref --symbolic-full-name "$branch@{upstream}" >/dev/null 2>&1; then
+      as_assignee git -C "$repo_dir" branch --set-upstream-to="origin/$branch" "$branch"
+    fi
+  else
+    as_assignee git -C "$repo_dir" push --quiet -u origin "$branch"
+  fi
+}
+
+ensure_branch "feature/$assignee" origin/develop
+ensure_branch "daily/$assignee" origin/develop
+as_assignee git -C "$repo_dir" checkout "feature/$assignee"
+printf 'CLONED:%s\n' "$repo_dir"

@@ -61,6 +61,7 @@
   {% if user.is_staff %}
   <details style="margin: 12px 0;">
     <summary>案件メンバーを編集</summary>
+    <p>工程から担当者を外しても、案件メンバーからは削除されません。案件全体のアクセス変更はここで行ってください。</p>
     <div style="display:flex; gap:24px; flex-wrap:wrap;">
       <form method="post">
         {% csrf_token %}
@@ -143,6 +144,22 @@
         </td>
         <td>
           {% for u in pt.assignees.all %}{{ u.username }}{% if not forloop.last %}, {% endif %}{% empty %}未割当{% endfor %}
+          {% if user.is_staff %}
+            <details>
+              <summary>担当者を変更</summary>
+              {% for assignment in phase_assignee_forms %}
+                {% if assignment.phase.id == pt.id %}
+                  <form method="post">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="update_phase_assignees">
+                    <input type="hidden" name="phase_ticket_id" value="{{ pt.id }}">
+                    {{ assignment.form.as_p }}
+                    <button type="submit">工程担当者を保存</button>
+                  </form>
+                {% endif %}
+              {% endfor %}
+            </details>
+          {% endif %}
         </td>
         <td>
           {% for u in pt.reviewers.all %}{{ u.username }}{% if not forloop.last %}, {% endif %}{% empty %}未設定{% endfor %}
