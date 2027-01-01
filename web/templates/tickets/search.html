@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+
+{% block title %}横断検索 - チケット管理{% endblock %}
+
+{% block content %}
+  <h1>横断検索</h1>
+  <form method="get" action="{% url 'tickets:search' %}" style="margin-bottom: 20px;">
+    <label for="search-query">案件・成果物・関連情報</label>
+    <input id="search-query" type="search" name="q" value="{{ query }}" required>
+    <button type="submit">検索</button>
+  </form>
+
+  {% if query %}
+    <p>「{{ query }}」の検索結果: {{ projects|length }}件</p>
+    {% for project in projects %}
+      <section style="margin: 16px 0; padding: 12px; border: 1px solid #ccc;">
+        <h2>
+          <a href="{% url 'tickets:detail' project.id %}">
+            #{{ project.id }} {{ project.title }}
+          </a>
+        </h2>
+        <p>
+          案件コード: {{ project.code|default:"-" }} /
+          状態: {{ project.get_status_display }}
+        </p>
+        {% if project.description %}
+          <p>{{ project.description|linebreaksbr }}</p>
+        {% endif %}
+
+        <h3>工程成果物</h3>
+        <ul>
+          {% for phase in project.phases.all %}
+            {% for artifact in phase.stage_artifacts.all %}
+              <li>
+                {{ phase.template_phase.get_phase_type_display|default:phase.phase_type }} /
+                {{ artifact.get_output_type_display }}（{{ artifact.get_artifact_role_display }}）
+                {% if artifact.version_id %}・版: {{ artifact.version_id }}{% endif %}
+                {% if artifact.content_hash %}・ハッシュ: {{ artifact.content_hash }}{% endif %}
+                {% if artifact.artifact_hash %}・成果物ハッシュ: {{ artifact.artifact_hash }}{% endif %}
+                {% if artifact.commit_sha %}・SHA: {{ artifact.commit_sha }}{% endif %}
+                {% if artifact.pipeline_id %}・Pipeline: {{ artifact.pipeline_id }}{% endif %}
+                {% if artifact.artifact_uri %}・URI: <code>{{ artifact.artifact_uri }}</code>{% endif %}
+                {% if artifact.mr_url %}・MR: <a href="{{ artifact.mr_url }}">{{ artifact.mr_url }}</a>{% endif %}
+                {% if artifact.alfresco_node_id %}・文書ID: {{ artifact.alfresco_node_id }}{% endif %}
+              </li>
+            {% endfor %}
+          {% empty %}
+            <li>工程成果物はありません。</li>
+          {% endfor %}
+        </ul>
+
+        {% if project.project_merge_requests.all %}
+          <h3>マージリクエスト・ビルド</h3>
+          <ul>
+            {% for merge_request in project.project_merge_requests.all %}
+              <li>
+                {% if merge_request.mr_url %}
+                  <a href="{{ merge_request.mr_url }}">{{ merge_request.mr_url }}</a>
+                {% else %}
+                  MR !{{ merge_request.mr_iid }}
+                {% endif %}
+                {% if merge_request.head_commit_sha %}・SHA: {{ merge_request.head_commit_sha }}{% endif %}
+                {% if merge_request.pipeline_id %}・Pipeline: {{ merge_request.pipeline_id }}{% endif %}
+                {% if merge_request.artifact_uri %}・成果物: <code>{{ merge_request.artifact_uri }}</code>{% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+
+        {% if project.matched_snapshots %}
+          <h3>一致した申請時スナップショット</h3>
+          <ul>
+            {% for item in project.matched_snapshots %}
+              <li>
+                {{ item.kind_display }} /
+                {{ item.output_type_display }}
+                {% if item.version_id %}・版: {{ item.version_id }}{% endif %}
+                {% if item.content_hash %}・ハッシュ: {{ item.content_hash }}{% endif %}
+                {% if item.commit_sha %}・SHA: {{ item.commit_sha }}{% endif %}
+                {% if item.reference %}・参照: <code>{{ item.reference }}</code>{% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+      </section>
+    {% empty %}
+      <p>該当する情報はありません。</p>
+    {% endfor %}
+  {% else %}
+    <p>案件名、文書名、バージョン、ハッシュ、コミットSHA、Pipeline ID、MR URLなどで検索できます。</p>
+  {% endif %}
+{% endblock %}

@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db import models, transaction
+from django.db.models import Q, TextField
+from django.db.models.functions import Cast
 from django.http import HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -204,6 +206,199 @@ def project_list_view(request):
         .all()
     )
     return render(request, "tickets/list.html", {"projects": projects})
+
+
+@login_required
+def project_search_view(request):
+    query = request.GET.get("q", "").strip()
+    projects = []
+    matched_snapshots_by_project = {}
+
+    if query:
+        phase_type_values = [
+            value
+            for value, label in ProcessTemplatePhase.PHASE_TYPE_CHOICES
+            if query.casefold() in label.casefold()
+        ]
+        project_ids = set(
+            Project.objects.filter(
+                Q(code__icontains=query)
+                | Q(title__icontains=query)
+                | Q(description__icontains=query)
+                | Q(status__icontains=query)
+                | Q(target_namespace__icontains=query)
+                | Q(forked_url__icontains=query)
+                | Q(base_commit_sha__icontains=query)
+                | Q(reporter__username__icontains=query)
+                | Q(upstream_repository__name__icontains=query)
+                | Q(upstream_repository__gitlab_url__icontains=query)
+                | Q(template__name__icontains=query)
+                | Q(members__user__username__icontains=query)
+                | Q(phases__members__user__username__icontains=query)
+            ).values_list("id", flat=True)
+        )
+
+        artifact_query = (
+            Q(alfresco_node_id__icontains=query)
+            | Q(version_id__icontains=query)
+            | Q(content_hash__icontains=query)
+            | Q(commit_sha__icontains=query)
+            | Q(pipeline_url__icontains=query)
+            | Q(artifact_uri__icontains=query)
+            | Q(artifact_hash__icontains=query)
+            | Q(mr_url__icontains=query)
+            | Q(metadata_text__icontains=query)
+            | Q(pipeline_id_text__icontains=query)
+            | Q(mr_iid_text__icontains=query)
+            | Q(target_project_id_text__icontains=query)
+            | Q(output_type__icontains=query)
+        )
+        output_type_values = [
+            value
+            for value, label in StageArtifact.OUTPUT_TYPE_CHOICES
+            if query.casefold() in label.casefold()
+        ]
+        if output_type_values:
+            artifact_query |= Q(output_type__in=output_type_values)
+        project_ids.update(
+            StageArtifact.objects.annotate(
+                metadata_text=Cast("metadata", TextField()),
+                pipeline_id_text=Cast("pipeline_id", TextField()),
+                mr_iid_text=Cast("mr_iid", TextField()),
+                target_project_id_text=Cast("target_project_id", TextField()),
+            ).filter(artifact_query).values_list("stage__project_id", flat=True)
+        )
+
+        project_ids.update(
+            ProjectPhase.objects.filter(
+                Q(phase_type__icontains=query)
+                | Q(phase_type__in=phase_type_values)
+                | Q(status__icontains=query)
+                | Q(template_phase__in=ProcessTemplatePhaseOutput.objects.filter(
+                    display_name__icontains=query
+                ).values("template_phase_id"))
+                | Q(template_phase__in=ProcessTemplatePhaseInput.objects.filter(
+                    display_name__icontains=query
+                ).values("template_phase_id"))
+            ).values_list("project_id", flat=True)
+        )
+
+        merge_request_query = (
+            Q(purpose__icontains=query)
+            | Q(mr_url__icontains=query)
+            | Q(head_commit_sha__icontains=query)
+            | Q(status__icontains=query)
+            | Q(pipeline_url__icontains=query)
+            | Q(artifact_uri__icontains=query)
+            | Q(pipeline_id_text__icontains=query)
+            | Q(mr_iid_text__icontains=query)
+            | Q(source_project_id_text__icontains=query)
+            | Q(target_project_id_text__icontains=query)
+        )
+        project_ids.update(
+            MergeRequestTracking.objects.annotate(
+                pipeline_id_text=Cast("pipeline_id", TextField()),
+                mr_iid_text=Cast("mr_iid", TextField()),
+                source_project_id_text=Cast("source_project_id", TextField()),
+                target_project_id_text=Cast("target_project_id", TextField()),
+            ).filter(merge_request_query).values_list("project_id", flat=True)
+        )
+
+        project_ids.update(
+            ApprovalApplication.objects.filter(
+                Q(status__icontains=query)
+                | Q(comment__icontains=query)
+                | Q(target_commit_sha__icontains=query)
+                | Q(chain_closed_reason__icontains=query)
+                | Q(submitted_by__username__icontains=query)
+            ).values_list("stage__project_id", flat=True)
+        )
+        project_ids.update(
+            ApprovalHistory.objects.filter(
+                Q(decision__icontains=query)
+                | Q(comment__icontains=query)
+                | Q(actor__username__icontains=query)
+            ).values_list("application__stage__project_id", flat=True)
+        )
+        update_history_query = (
+            Q(action__icontains=query)
+            | Q(comment__icontains=query)
+            | Q(entity_type__icontains=query)
+            | Q(entity_id__icontains=query)
+            | Q(request_id__icontains=query)
+            | Q(detail_text__icontains=query)
+            | Q(actor__username__icontains=query)
+        )
+        for project_id, phase_project_id in (
+            UpdateHistory.objects.annotate(
+                detail_text=Cast("detail", TextField())
+            )
+            .filter(update_history_query)
+            .values_list("project_id", "stage__project_id")
+        ):
+            project_ids.update(
+                related_project_id
+                for related_project_id in (project_id, phase_project_id)
+                if related_project_id
+            )
+
+        snapshot_query = (
+            Q(output_type__icontains=query)
+            | Q(kind__icontains=query)
+            | Q(version_id__icontains=query)
+            | Q(content_hash__icontains=query)
+            | Q(commit_sha__icontains=query)
+            | Q(artifact_uri__icontains=query)
+            | Q(artifact_hash__icontains=query)
+            | Q(mr_url__icontains=query)
+            | Q(reference__icontains=query)
+            | Q(parsed_metadata_text__icontains=query)
+            | Q(pipeline_id_text__icontains=query)
+            | Q(mr_iid_text__icontains=query)
+        )
+        snapshot_matches = (
+            ApplicationSnapshotItem.objects.annotate(
+                parsed_metadata_text=Cast("parsed_metadata", TextField()),
+                pipeline_id_text=Cast("pipeline_id", TextField()),
+                mr_iid_text=Cast("mr_iid", TextField()),
+            )
+            .filter(snapshot_query)
+            .select_related("application__stage__project", "application__stage__template_phase")
+        )
+        for item in snapshot_matches:
+            project_ids.add(item.application.stage.project_id)
+            matched_snapshots_by_project.setdefault(
+                item.application.stage.project_id, []
+            ).append(item)
+
+        projects = (
+            Project.objects.filter(id__in=project_ids)
+            .select_related("reporter", "upstream_repository", "template")
+            .prefetch_related(
+                "phases__template_phase",
+                "phases__stage_artifacts",
+                "project_merge_requests",
+            )
+            .order_by("-id")
+        )
+        output_type_labels = dict(StageArtifact.OUTPUT_TYPE_CHOICES)
+        projects = list(projects)
+        for project in projects:
+            for item in matched_snapshots_by_project.get(project.id, []):
+                item.output_type_display = output_type_labels.get(
+                    item.output_type, item.output_type
+                )
+                item.kind_display = item.kind
+            project.matched_snapshots = matched_snapshots_by_project.get(project.id, [])
+
+    return render(
+        request,
+        "tickets/search.html",
+        {
+            "query": query,
+            "projects": projects,
+        },
+    )
 
 
 @login_required

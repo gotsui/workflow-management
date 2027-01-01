@@ -750,6 +750,58 @@ class ApprovalWorkflowTests(TestCase):
         self.assertEqual(definition_choices, expected)
         self.assertEqual(artifact_choices, expected)
 
+    def test_search_finds_related_artifacts_by_build_reference_and_document_name(self):
+        StageArtifact.objects.create(
+            stage=self.first,
+            output_type="document_basic_design",
+            version_id="basic-design-v1",
+            artifact_uri="https://files.example.test/basic-design.pdf",
+        )
+        StageArtifact.objects.create(
+            stage=self.first,
+            output_type="build_artifact",
+            commit_sha="build-sha-123",
+            artifact_hash="build-hash-456",
+        )
+        ApprovalApplication.objects.create(
+            stage=self.first,
+            submitted_by=self.assignee,
+        )
+        ApplicationSnapshotItem.objects.create(
+            application=ApprovalApplication.objects.get(stage=self.first),
+            output_type="build_artifact",
+            kind="build",
+            commit_sha="snapshot-sha-789",
+            reference="pipeline-archive",
+        )
+        unrelated_project = Project.objects.create(
+            title="無関係の案件",
+            reporter=self.assignee,
+            status="in_progress",
+        )
+        self.client.login(username="assignee", password="pass")
+
+        response = self.client.get(
+            reverse("tickets:search"),
+            {"q": "build-sha-123"},
+        )
+        self.assertContains(response, self.project.title)
+        self.assertContains(response, "基本設計書")
+        self.assertNotContains(response, unrelated_project.title)
+
+        response = self.client.get(
+            reverse("tickets:search"),
+            {"q": "基本設計書"},
+        )
+        self.assertContains(response, self.project.title)
+
+        response = self.client.get(
+            reverse("tickets:search"),
+            {"q": "snapshot-sha-789"},
+        )
+        self.assertContains(response, "一致した申請時スナップショット")
+        self.assertContains(response, "snapshot-sha-789")
+
     def test_stage_artifact_form_shows_only_fields_for_output_type(self):
         document_form = StageArtifactForm(
             output_type="document_requirements",

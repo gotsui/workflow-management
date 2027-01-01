@@ -6,6 +6,7 @@ app_name = "tickets"
 urlpatterns = [
     # --- 一般ユーザー向け（案件・工程の進行） ---
     path("", views.project_list_view, name="list"),
+    path("search/", views.project_search_view, name="search"),
     path("<int:project_id>/", views.project_detail_view, name="detail"),
     
     # 工程操作・MR承認
